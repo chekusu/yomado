@@ -28,7 +28,7 @@ You do not have to create a virtual screen or arrange its apps yourself. The inc
 
 > Use $yomado to prepare a virtual screen named “Codex · Blender” for this task. Move only this task's windows, verify that you can see and operate them, and restore them when finished.
 
-For Codex, install the repository's `skills/yomado` folder in `$CODEX_HOME/skills` (default: `~/.codex/skills`); it is available from the next turn. Other agents can read the same `SKILL.md` using their skill mechanism. yomado and the agent's computer-use tools must be installed; you handle initial macOS permission grants. The skill uses the app's existing UI and shares the desktop's focus and input.
+Click **复制 Agent Skill** in yomado's control-panel header (or **复制 Agent Skill 配置指令** in the menu-bar menu) to copy a ready-to-paste setup prompt for Codex, Claude Code, or another local coding agent. `Yomado.app` bundles `skills/yomado` inside `Contents/Resources/skills/yomado`, so pasting that prompt lets your agent install the skill into its own skills directory (such as `~/.codex/skills/yomado` or `~/.claude/skills/yomado`), enable `--display` commands, and verify `--display list` in one step. You handle initial macOS permission grants; the skill still shares the desktop's focus and input.
 
 ![yomado usage concept: two dark physical monitors, an awake Mac, and a virtual desktop on the right with 3D and garment-design windows.](docs/images/yomado-usage-night-window.png)
 
@@ -105,7 +105,7 @@ Local builds receive an **ad hoc signature** by default. Setting `YOMADO_SIGNING
 
 1. Extract the downloaded archive or build from source, then open `Yomado.app`. The panel shows the current physical screens and their visible apps.
 2. Click “New Display”, enter a name, choose resolution and HiDPI, then create and start. Saved screens that are not running appear below the overview—start one directly, or edit its stopped settings. Use a running screen’s **…** menu to rename it for an agent. New virtual screens are appended to the right of the existing layout while physical outputs stay enabled. The app verifies extended mode, original main display, display modes, scale, rotation, positions and mirror relationships before admitting applications. If setup fails, it removes only the new screen and verifies recovery; unverified targets remain unavailable. Existing user mirror groups are preserved.
-3. Drag **only the agent’s application icons** into the desired virtual screen. An icon represents that app’s ordinary windows on the source screen; moving it does not collect the same app’s windows from other screens. You can also move actual windows manually. Dropping a running `.app` from Finder explicitly selects that app’s ordinary windows across screens. Open the app before adding it.
+3. Use a virtual screen’s **+** button to open an app directly onto that screen without disturbing your physical desktop: if the app is already open (for example Chrome), yomado creates a new window in the same session and moves only that new window onto the virtual screen; if the app is not open, yomado launches it in the background and places its window there (single-window apps that cannot open a second window are refused so your open window stays put). To relocate existing windows instead, drag **only the agent’s application icons** into the desired virtual screen: an icon represents that app’s ordinary windows on the source screen and does not collect windows from other screens. You can also move actual windows manually, or drop a running `.app` from Finder to move its ordinary windows across screens.
 4. Drag an app’s icon back into a physical screen to return its windows there, or use the icon’s return action. Dragging between physical screens is not provided; move the actual window for that operation. App counts reflect detected visible windows, not measured GPU activity or agent progress. Some apps reject Accessibility window positioning; yomado reports the failure.
 5. Select the virtual screen in your viewing or agent tools, if supported. Verify a fresh target-app screenshot and an actual reversible input action before starting work.
 
@@ -121,7 +121,9 @@ Yomado does not change passwords, lock-screen policy, screen savers, or login se
 
 ## Share the mouse and keyboard
 
-Agents should prefer background input that leaves your pointer, focus and front app alone: Accessibility actions and events delivered to the target app only. Some apps, such as 3D viewports and games, accept only real pointer and keyboard events. For those, an agent can ask yomado first:
+By default, yomado keeps your pointer on physical displays (**把鼠标留在实体屏** in the menu bar): moving your mouse or trackpad to the edge of your main monitor will not let the cursor slip off into an invisible virtual screen, and if an agent tool briefly warps the cursor onto a virtual screen for an unleased click, yomado automatically returns the cursor to where you left it on your physical display. You can toggle this guard off in the menu bar when viewing a virtual screen directly.
+
+Agents should still prefer background input that leaves your pointer, focus and front app alone: Accessibility actions and events delivered to the target app only. Some apps, such as 3D viewports and games, accept only real pointer and keyboard events and need the pointer to hover on the virtual screen. For those, an agent can ask yomado first (an active lease suspends the pointer guard until the lease ends):
 
 ```sh
 ./dist/Yomado.app/Contents/MacOS/Yomado --input request --agent "Codex" --reason "Orbit the Blender viewport" --seconds 120
@@ -140,10 +142,11 @@ Off by default. Enable it once with `defaults write dev.chekusu.yomado YMDisplay
 ```sh
 ./dist/Yomado.app/Contents/MacOS/Yomado --display list
 ./dist/Yomado.app/Contents/MacOS/Yomado --display start --name "Claude" [--width 1920|2560] [--hidpi 1|0]
+./dist/Yomado.app/Contents/MacOS/Yomado --display open --name "Claude" --app "com.google.Chrome"
 ./dist/Yomado.app/Contents/MacOS/Yomado --display close --name "Claude"
 ```
 
-`start` creates the named screen if it doesn't exist and waits until topology is verified; the reply includes its display ID and desktop bounds. `close` uses the same window recovery as the panel but never shows a dialog: if windows can't be returned, it keeps the screen and replies `failed` with the reason. `list` includes `inventory.ready`; the window list settles a moment after windows move, so poll `list` until `ready` is true before closing. Moving windows onto the screen stays with the agent's own tools. Each command prints one JSON line; exit status 0 means `ok`, `running` or `closed`, 2 a refusal or failure, 3 yomado not running.
+`start` creates the named screen if it doesn't exist and waits until topology is verified; the reply includes its display ID and desktop bounds. `open` accepts a bundle identifier, app name, or `.app` path: if the app already has open windows, it triggers a new window in the same running session and places only that new window on the named screen (refusing if the app does not support a second window so your active window stays untouched); if the app is not open, it launches it in the background and places its window on the screen. `close` uses the same window recovery as the panel (keeping windows created for the virtual screen open on the main physical display) and never shows a dialog: if windows can't be returned, it keeps the screen and replies `failed` with the reason. `list` includes `inventory.ready`; the window list settles a moment after windows move, so poll `list` until `ready` is true before closing. Each command prints one JSON line; exit status 0 means `ok`, `running` or `closed`, 2 a refusal or failure, 3 yomado not running.
 
 ## Version and updates
 

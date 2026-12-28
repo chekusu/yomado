@@ -8,6 +8,12 @@
 NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSString * const YMAppWorkspaceErrorDomain;
 
+typedef NS_ENUM(NSInteger, YMWorkspaceOpenMode) {
+    YMWorkspaceOpenModeNone = 0,
+    YMWorkspaceOpenModeLaunched = 1,
+    YMWorkspaceOpenModeNewWindow = 2,
+};
+
 // Main-thread-only window placement manager. Inventory reads window geometry,
 // never titles, content or screenshots. An inventory entry means a visible
 // ordinary window exists on the display; it does not prove GPU rendering.
@@ -36,6 +42,18 @@ FOUNDATION_EXPORT NSString * const YMAppWorkspaceErrorDomain;
 // other source IDs select only that display, preserving the app's other windows.
 - (BOOL)moveApplicationAtURL:(NSURL *)URL fromDisplayID:(CGDirectDisplayID)sourceID
                 toDisplayID:(CGDirectDisplayID)displayID error:(NSError * _Nullable * _Nullable)error;
+// Opens an application onto a virtual display without moving pre-existing
+// windows. If the app already has open windows, creates a new window in the
+// same session and places only that window; if it cannot create a new window,
+// refuses and leaves existing windows untouched. If the app is not open,
+// launches it in the background and places its window onto displayID.
+- (void)openApplicationAtURL:(NSURL *)URL
+                 onDisplayID:(CGDirectDisplayID)displayID
+                  completion:(void (^)(BOOL succeeded,
+                                       YMWorkspaceOpenMode mode,
+                                       NSUInteger placedWindowCount,
+                                       NSError * _Nullable error))completion;
+- (nullable NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleIdentifier;
 - (BOOL)restoreApplicationWithBundleIdentifier:(NSString *)bundleIdentifier
                                 fromDisplayID:(CGDirectDisplayID)displayID
                                         error:(NSError * _Nullable * _Nullable)error;

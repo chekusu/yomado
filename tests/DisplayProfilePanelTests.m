@@ -148,7 +148,7 @@ static void AssertBasics(ADController *controller, NSUInteger savedCount) {
     Check(controller.addDisplayButton != nil, "new display entry is present");
     Check(controller.addDisplayButton.action == @selector(addDisplay:), "new button opens editor action");
     Check([controller.addDisplayButton.title containsString:@"新建屏幕"], "new button uses create label");
-    Check(NSEqualSizes(controller.window.contentMinSize, NSMakeSize(760, 520)), "minimum content size");
+    Check(NSEqualSizes(controller.window.contentMinSize, NSMakeSize(480, 360)), "minimum content size");
     Check(controller.savedProfilesView != nil, "saved profiles section exists");
     Check(controller.savedProfilesView.hidden == (savedCount == 0), "saved section empty behavior");
     Check(controller.profileActivityLabel != nil, "activity label exists");
@@ -315,8 +315,9 @@ static void AssertContentSize(ADController *controller, NSSize requested) {
 
 static void RunSizeMatrix(void) {
     NSArray<NSValue *> *sizes = @[
-        [NSValue valueWithSize:NSMakeSize(1000, 620)],
+        [NSValue valueWithSize:NSMakeSize(480, 360)],
         [NSValue valueWithSize:NSMakeSize(760, 520)],
+        [NSValue valueWithSize:NSMakeSize(1000, 620)],
         [NSValue valueWithSize:NSMakeSize(1200, 800)]
     ];
     NSArray<NSNumber *> *counts = @[ @0, @1, @2, @30 ];
@@ -346,10 +347,10 @@ static void RunAppearanceAndRefresh(void) {
         [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]
     ]) {
         NSApp.appearance = appearance;
-        ADController *longNames = PanelController(30, NSMakeSize(760, 520), YES);
+        ADController *longNames = PanelController(30, NSMakeSize(480, 360), YES);
         longNames.window.appearance = appearance;
         [longNames.window.contentView layoutSubtreeIfNeeded];
-        AssertContentSize(longNames, NSMakeSize(760, 520));
+        AssertContentSize(longNames, NSMakeSize(480, 360));
         AssertSavedSection(longNames);
         NSMutableArray<NSView *> *ambiguous = [NSMutableArray array];
         CollectAmbiguousViews(longNames.window.contentView, ambiguous);

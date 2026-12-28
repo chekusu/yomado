@@ -402,4 +402,124 @@ static inline BOOL YMWorkspaceSnapshotAllowsSource(NSDictionary *snapshot,
     }
     return YES;
 }
+static inline NSString *YMWorkspaceCleanMenuTitle(id rawTitle, BOOL *hadEllipsis) {
+    if (hadEllipsis) *hadEllipsis = NO;
+    if (![rawTitle isKindOfClass:NSString.class]) return @"";
+    NSString *trimmed = [(NSString *)rawTitle stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    BOOL ellipsis = [trimmed hasSuffix:@"…"] || [trimmed hasSuffix:@"..."];
+    if (hadEllipsis) *hadEllipsis = ellipsis;
+    while ([trimmed hasSuffix:@"…"])
+        trimmed = [[trimmed substringToIndex:trimmed.length - 1]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([trimmed hasSuffix:@"..."])
+        trimmed = [[trimmed substringToIndex:trimmed.length - 3]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return trimmed.lowercaseString;
+}
+static inline BOOL YMWorkspaceIsNewWindowMenuTitle(id rawTitle) {
+    NSString *clean = YMWorkspaceCleanMenuTitle(rawTitle, NULL);
+    if (!clean.length) return NO;
+    static NSSet<NSString *> *titles;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        titles = [NSSet setWithArray:@[
+            @"new window", @"new finder window", @"new viewer window",
+            @"new browser window", @"new terminal window", @"new editor window",
+            @"新建窗口", @"新窗口", @"新增視窗", @"開新視窗",
+            @"新建访达窗口", @"新增 finder 視窗", @"新增finder視窗",
+            @"新建浏览窗口", @"新建显示窗口", @"新建终端窗口",
+            @"新規ウインドウ", @"新規ウィンドウ", @"新規finderウインドウ", @"新規 finder ウインドウ",
+            @"새 윈도우", @"새 창",
+            @"nouvelle fenêtre", @"neues fenster", @"nueva ventana",
+            @"nuova finestra", @"nova janela", @"nieuw venster", @"новое окно"
+        ]];
+    });
+    return [titles containsObject:clean];
+}
+static inline BOOL YMWorkspaceMenuExcludedFromSameSessionWindow(
+    NSString *cleanTitle, NSString *cleanParent, NSString *lowerID, NSString *upperCmd) {
+    NSArray<NSString *> *privateMarkers = @[
+        @"incognito", @"private", @"inprivate", @"guest",
+        @"无痕", @"無痕", @"隐私", @"私密", @"プライベート", @"シークレット", @"访客", @"訪客"
+    ];
+    for (NSString *marker in privateMarkers) {
+        if ([cleanTitle containsString:marker] || [cleanParent containsString:marker] ||
+            [lowerID containsString:marker]) return YES;
+    }
+    if ([lowerID isEqualToString:@"newwindowfortab:"] || [lowerID isEqualToString:@"newtab:"] ||
+        [upperCmd isEqualToString:@"T"]) return YES;
+    if ([cleanTitle isEqualToString:@"new tab"] || [cleanTitle hasSuffix:@" tab"] ||
+        [cleanTitle hasPrefix:@"tab "] || [cleanTitle containsString:@"标签"] ||
+        [cleanTitle containsString:@"標籤"] || [cleanTitle containsString:@"タブ"]) return YES;
+    return NO;
+}
+// Selects an enabled leaf menu item that opens a new window in the running
+// session, or returns NSNotFound when the app has no safe new-window action.
+static inline NSUInteger YMWorkspaceSelectNewWindowMenuItem(NSArray<NSDictionary *> *items) {
+    if (![items isKindOfClass:NSArray.class]) return NSNotFound;
+    NSUInteger bestIndex = NSNotFound;
+    NSInteger bestScore = 0;
+    for (NSUInteger index = 0; index < items.count; index++) {
+        NSDictionary *item = items[index];
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        if (![item[@"enabled"] isKindOfClass:NSNumber.class] || ![item[@"enabled"] boolValue]) continue;
+        if ([item[@"hasSubmenu"] isKindOfClass:NSNumber.class] && [item[@"hasSubmenu"] boolValue]) continue;
+        BOOL hadEllipsis = NO;
+        NSString *cleanTitle = YMWorkspaceCleanMenuTitle(item[@"title"], &hadEllipsis);
+        NSString *cleanParent = YMWorkspaceCleanMenuTitle(item[@"parentTitle"], NULL);
+        NSString *lowerID = [item[@"identifier"] isKindOfClass:NSString.class]
+            ? [(NSString *)item[@"identifier"] lowercaseString] : @"";
+        NSString *upperCmd = [item[@"cmdChar"] isKindOfClass:NSString.class]
+            ? [(NSString *)item[@"cmdChar"] uppercaseString] : @"";
+        BOOL hasModifiers = [item[@"cmdModifiers"] isKindOfClass:NSNumber.class];
+        BOOL plainCmdN = [upperCmd isEqualToString:@"N"] &&
+            (!hasModifiers || [item[@"cmdModifiers"] unsignedIntValue] == 0);
+        if (YMWorkspaceMenuExcludedFromSameSessionWindow(cleanTitle, cleanParent, lowerID, upperCmd))
+            continue;
+        NSInteger score = 0;
+        if (YMWorkspaceIsNewWindowMenuTitle(item[@"title"])) {
+            score = plainCmdN ? 410 : 400;
+        } else if (cleanParent.length > 0 && YMWorkspaceIsNewWindowMenuTitle(item[@"parentTitle"])) {
+            score = plainCmdN ? 310 : 300;
+        } else if ([@[@"newwindow:", @"newfinderwindow:", @"newviewerwindow:",
+                      @"newbrowserwindow:", @"cmdnewwindow:"] containsObject:lowerID]) {
+            score = plainCmdN ? 210 : 200;
+        } else if (!hadEllipsis && cleanParent.length == 0 &&
+                   (plainCmdN || [lowerID isEqualToString:@"newdocument:"]) &&
+                   [@[@"new", @"新建", @"新增", @"新規", @"새로 만들기", @"nouveau",
+                      @"neu", @"nuevo", @"nuovo", @"novo", @"nieuw"] containsObject:cleanTitle]) {
+            score = 100;
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            bestIndex = index;
+        }
+    }
+    return bestIndex;
+}
+// Evaluates a normalized snapshot filtered to post-baseline CG/AX records.
+// Half-created windows (unmatched/incomplete) keep polling; classified dialogs
+// or minimized auxiliaries do not block placing a ready new ordinary window.
+static inline BOOL YMWorkspaceNewWindowSnapshotReady(NSDictionary *snapshot) {
+    if (![snapshot isKindOfClass:NSDictionary.class] ||
+        ![snapshot[@"complete"] isKindOfClass:NSNumber.class] || ![snapshot[@"complete"] boolValue] ||
+        ![snapshot[@"windows"] isKindOfClass:NSArray.class] ||
+        ![snapshot[@"blockers"] isKindOfClass:NSArray.class]) return NO;
+    for (NSDictionary *blocker in snapshot[@"blockers"]) {
+        if (![blocker isKindOfClass:NSDictionary.class]) return NO;
+        NSString *reason = [blocker[@"reason"] isKindOfClass:NSString.class] ? blocker[@"reason"] : @"";
+        if (![reason isEqualToString:@"nonOrdinary"] && ![reason isEqualToString:@"minimized"])
+            return NO;
+    }
+    NSArray *windows = snapshot[@"windows"];
+    if (!windows.count) return NO;
+    for (NSDictionary *window in windows) {
+        if (![window isKindOfClass:NSDictionary.class] ||
+            ![window[@"positionSettable"] boolValue] || !window[@"element"] ||
+            !YMWorkspaceIdentityValid(window[@"identity"]) ||
+            !YMWorkspaceGeometry(window[@"frame"])) return NO;
+    }
+    return YES;
+}
 #endif

@@ -73,6 +73,11 @@ static NSDictionary *Identity(pid_t pid, CGWindowID windowID) {
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *observedPIDs;
 /// When YES, applicationForPID returns a fresh equal wrapper (not pointer-identical).
 @property(nonatomic) BOOL reboxApplicationWrappers;
+@property(nonatomic) NSUInteger newWindowTriggerCount;
+@property(nonatomic) NSUInteger launchCount;
+@property(nonatomic, copy) BOOL (^onTriggerNewWindow)(NSRunningApplication *application);
+@property(nonatomic, copy) void (^onLaunchApplication)(NSURL *url, void (^completion)(NSRunningApplication *, NSError *));
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSURL *> *bundleURLs;
 @end
 
 @interface YMFakeRunningApp : NSObject
@@ -118,6 +123,7 @@ static NSDictionary *Identity(pid_t pid, CGWindowID windowID) {
     _sizeWrites = [NSMutableArray array];
     _forceIncompletePIDs = [NSMutableSet set];
     _observedPIDs = [NSMutableArray array];
+    _bundleURLs = [NSMutableDictionary dictionary];
     _incompleteReason = @"timeout";
     _syncCGOnWrite = YES;
     return self;
@@ -370,6 +376,26 @@ static NSDictionary *Identity(pid_t pid, CGWindowID windowID) {
              forElement:element];
     return YES;
 }
+
+- (nullable NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleID {
+    return self.bundleURLs[bundleID];
+}
+
+- (BOOL)triggerNewWindowForApplication:(NSRunningApplication *)application {
+    self.newWindowTriggerCount += 1;
+    if (self.onTriggerNewWindow) return self.onTriggerNewWindow(application);
+    return NO;
+}
+
+- (void)launchApplicationAtURL:(NSURL *)applicationURL
+                    completion:(void (^)(NSRunningApplication * _Nullable, NSError * _Nullable))completion {
+    self.launchCount += 1;
+    if (self.onLaunchApplication) {
+        self.onLaunchApplication(applicationURL, completion);
+        return;
+    }
+    if (completion) completion(nil, [NSError errorWithDomain:@"fixture" code:2 userInfo:nil]);
+}
 @end
 
 static NSURL *WriteTempFixtureApp(NSString *bundleID) {
@@ -399,6 +425,7 @@ static NSURL *WriteTempFixtureApp(NSString *bundleID) {
 @property(nonatomic) NSUInteger inventoryGeneration;
 - (void)scheduleInventoryRead:(dispatch_block_t)read;
 - (void)publishInventoryRead:(dispatch_block_t)publish;
+- (void)scheduleOpenPollAfter:(NSTimeInterval)delay block:(dispatch_block_t)block;
 - (NSTimeInterval)inventoryTime;
 - (NSArray<NSScreen *> *)workspaceScreens;
 - (NSString *)displayUUIDForID:(CGDirectDisplayID)ID;
@@ -426,6 +453,8 @@ static NSURL *WriteTempFixtureApp(NSString *bundleID) {
 @property(nonatomic, strong) NSArray *fakeScreens;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSDictionary *> *liveDisplayStates;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, id> *liveDisplayUUIDs;
+@property(nonatomic) NSUInteger openPollCount;
+@property(nonatomic, copy) void (^onOpenPoll)(NSUInteger pollNumber);
 @end
 
 @implementation YMWorkspaceFixture
@@ -448,6 +477,13 @@ static NSURL *WriteTempFixtureApp(NSString *bundleID) {
 
 - (void)publishInventoryRead:(dispatch_block_t)publish {
     [self.pendingPublishes addObject:[publish copy]];
+}
+
+- (void)scheduleOpenPollAfter:(NSTimeInterval)delay block:(dispatch_block_t)block {
+    self.clock += delay;
+    self.openPollCount += 1;
+    if (self.onOpenPoll) self.onOpenPoll(self.openPollCount);
+    block();
 }
 
 - (NSTimeInterval)inventoryTime { return self.clock; }
@@ -2687,6 +2723,191 @@ int main(void) {
             [workspace drainReads];
             Check(workspace.pendingReads.count == 0,
                   @"#10 bounded reads resume after write ends");
+        }
+
+        // --- Open or create new window on virtual display ---
+        {
+            // Case 1: Chrome is already open on physical display (plus a minimized sibling).
+            // openApplicationAtURL creates a new window in the same session, leaves existing
+            // windows untouched, records no physical origin, and closing the virtual display
+            // moves the created window to the main physical display.
+            NSURL *chromeURL = WriteTempFixtureApp(@"com.google.Chrome");
+            YMFakeWindowAccess *access = [YMFakeWindowAccess new];
+            [access installApp:77 name:@"Google Chrome" bundle:@"com.google.Chrome" bundleURL:chromeURL];
+            NSDictionary *userWindowFrame = Frame(120, 80, 1100, 800);
+            NSDictionary *userIdentity = @{@"pid": @77, @"windowID": @501, @"startSeconds": @1000,
+                                           @"startMicroseconds": @7, @"bundleID": @"com.google.Chrome"};
+            id userElement = @"chrome-user-win";
+            [access.cgWindows addObject:@{@"pid": @77, @"windowID": @501,
+                @"frame": userWindowFrame, @"layer": @0, @"onScreen": @YES, @"alpha": @1}];
+            NSDictionary *minimizedIdentity = @{@"pid": @77, @"windowID": @500, @"startSeconds": @1000,
+                                                @"startMicroseconds": @7, @"bundleID": @"com.google.Chrome"};
+            id minElement = @"chrome-min-win";
+            access.axByPID[@77] = @[
+                @{@"identity": userIdentity, @"frame": userWindowFrame, @"ordinary": @YES,
+                  @"minimized": @NO, @"readable": @YES, @"positionSettable": @YES, @"element": userElement},
+                @{@"identity": minimizedIdentity, @"frame": Frame(140, 90, 900, 700), @"ordinary": @YES,
+                  @"minimized": @YES, @"readable": @YES, @"positionSettable": @YES, @"element": minElement}
+            ];
+            access.elementFrames[[access elementKey:userElement]] = userWindowFrame;
+            access.elementIdentities[[access elementKey:userElement]] = userIdentity;
+            access.elementStates[[access elementKey:userElement]] =
+                @{@"ordinary": @YES, @"minimized": @NO, @"positionSettable": @YES};
+
+            NSDictionary *newIdentity = @{@"pid": @77, @"windowID": @502, @"startSeconds": @1000,
+                                          @"startMicroseconds": @7, @"bundleID": @"com.google.Chrome"};
+            id newElement = @"chrome-agent-win";
+            NSDictionary *spawnFrame = Frame(160, 110, 1000, 760);
+            __weak YMFakeWindowAccess *weakChromeAccess = access;
+            access.onTriggerNewWindow = ^BOOL(NSRunningApplication *app) {
+                (void)app;
+                // First publish CG only; AX arrives on the first poll tick.
+                [weakChromeAccess.cgWindows addObject:@{@"pid": @77, @"windowID": @502,
+                    @"frame": spawnFrame, @"layer": @0, @"onScreen": @YES, @"alpha": @1}];
+                return YES;
+            };
+            YMWorkspaceFixture *workspace = [[YMWorkspaceFixture alloc] initWithWindowAccess:access];
+            [workspace refreshWithVirtualDisplayIDs:@[@8] displaySnapshot:displays];
+            [workspace drainReads];
+            workspace.onOpenPoll = ^(NSUInteger pollNumber) {
+                if (pollNumber == 1) {
+                    NSMutableArray *list = [access.axByPID[@77] mutableCopy];
+                    [list addObject:@{@"identity": newIdentity, @"frame": spawnFrame, @"ordinary": @YES,
+                        @"minimized": @NO, @"readable": @YES, @"positionSettable": @YES, @"element": newElement}];
+                    access.axByPID[@77] = list;
+                    access.elementFrames[[access elementKey:newElement]] = spawnFrame;
+                    access.elementIdentities[[access elementKey:newElement]] = newIdentity;
+                    access.elementStates[[access elementKey:newElement]] =
+                        @{@"ordinary": @YES, @"minimized": @NO, @"positionSettable": @YES};
+                }
+            };
+            __block BOOL openOK = NO;
+            __block YMWorkspaceOpenMode openMode = YMWorkspaceOpenModeNone;
+            __block NSUInteger openCount = 0;
+            __block NSError *openErr = nil;
+            [workspace openApplicationAtURL:chromeURL onDisplayID:8
+                                 completion:^(BOOL ok, YMWorkspaceOpenMode mode, NSUInteger count, NSError *err) {
+                openOK = ok; openMode = mode; openCount = count; openErr = err;
+            }];
+            [workspace drainReads];
+            Check(openOK && openErr == nil, @"open Chrome creates a new window onto virtual display");
+            Check(openMode == YMWorkspaceOpenModeNewWindow && openCount == 1,
+                  @"open Chrome reports new-window mode with 1 placed window");
+            Check(access.newWindowTriggerCount == 1 && access.launchCount == 0,
+                  @"open Chrome triggers menu new-window without relaunching");
+            Check(access.positionWrites.count == 1 &&
+                  [access.positionWrites.firstObject[@"identity"] isEqual:newIdentity],
+                  @"only the newly created Chrome window is repositioned; user window untouched");
+            Check(YMWorkspaceSameFrame(access.elementFrames[[access elementKey:userElement]], userWindowFrame),
+                  @"user's physical Chrome window remains at its exact original frame");
+            Check(YMWorkspaceFrameFits(access.elementFrames[[access elementKey:newElement]],
+                                       RuntimeDisplay(8, 2560, YES, @"agent-a")),
+                  @"new Chrome window lands inside virtual display 8");
+            Check([[workspace valueForKey:@"placements"] count] == 0,
+                  @"newly created virtual-screen window records no physical origin checkpoint");
+
+            // Closing virtual display 8 keeps the created window open and moves it to physical main (5).
+            // Drop the pre-existing minimized window from AX so restoreDisplayID's app-wide close check runs cleanly.
+            access.axByPID[@77] = @[
+                @{@"identity": userIdentity, @"frame": userWindowFrame, @"ordinary": @YES,
+                  @"minimized": @NO, @"readable": @YES, @"positionSettable": @YES, @"element": userElement},
+                @{@"identity": newIdentity, @"frame": access.elementFrames[[access elementKey:newElement]],
+                  @"ordinary": @YES, @"minimized": @NO, @"readable": @YES, @"positionSettable": @YES, @"element": newElement}
+            ];
+            [workspace refreshInventory];
+            [workspace drainReads];
+            NSError *closeErr = nil;
+            Check([workspace restoreDisplayID:8 error:&closeErr] && closeErr == nil,
+                  @"closing virtual display restores agent-created Chrome window to physical main");
+            Check(YMWorkspaceFrameFits(access.elementFrames[[access elementKey:newElement]],
+                                       RuntimeDisplay(5, 0, NO, @"physical")),
+                  @"agent-created Chrome window moves onto main physical display on close");
+            Check(YMWorkspaceSameFrame(access.elementFrames[[access elementKey:userElement]], userWindowFrame),
+                  @"user's original Chrome window is still untouched after display close");
+            [[NSFileManager defaultManager] removeItemAtURL:[chromeURL URLByDeletingLastPathComponent] error:nil];
+        }
+
+        {
+            // Case 2: Single-window app already open refuses new-window and leaves user window untouched.
+            NSURL *calcURL = WriteTempFixtureApp(@"test.singlewindow");
+            YMFakeWindowAccess *access = [YMFakeWindowAccess new];
+            [access installApp:88 name:@"SingleWindow" bundle:@"test.singlewindow" bundleURL:calcURL];
+            NSDictionary *userFrame = Frame(300, 200, 320, 460);
+            [access installWindowPID:88 windowID:601 cgFrame:userFrame axFrame:userFrame];
+            access.onTriggerNewWindow = ^BOOL(NSRunningApplication *app) { (void)app; return NO; };
+            YMWorkspaceFixture *workspace = [[YMWorkspaceFixture alloc] initWithWindowAccess:access];
+            [workspace refreshWithVirtualDisplayIDs:@[@8] displaySnapshot:displays];
+            [workspace drainReads];
+            __block BOOL openOK = YES;
+            __block NSError *openErr = nil;
+            [workspace openApplicationAtURL:calcURL onDisplayID:8
+                                 completion:^(BOOL ok, YMWorkspaceOpenMode mode, NSUInteger count, NSError *err) {
+                (void)mode; (void)count;
+                openOK = ok; openErr = err;
+            }];
+            Check(!openOK && openErr.code == 21,
+                  @"already-open single-window app refuses with code 21");
+            Check(access.positionWrites.count == 0 && access.sizeWrites.count == 0 && access.launchCount == 0,
+                  @"single-window refusal performs zero writes and zero launches");
+            Check(!workspace.operationInProgress, @"operationInProgress resets after refusal");
+            [[NSFileManager defaultManager] removeItemAtURL:[calcURL URLByDeletingLastPathComponent] error:nil];
+        }
+
+        {
+            // Case 3: App is not open yet -> background launch, waits across splash tick, places window on virtual display.
+            NSURL *freshURL = WriteTempFixtureApp(@"test.freshapp");
+            YMFakeWindowAccess *access = [YMFakeWindowAccess new];
+            YMWorkspaceFixture *workspace = [[YMWorkspaceFixture alloc] initWithWindowAccess:access];
+            [workspace refreshWithVirtualDisplayIDs:@[@8] displaySnapshot:displays];
+            [workspace drainReads];
+            __block YMFakeRunningApp *launchedApp = nil;
+            __weak YMFakeWindowAccess *weakFreshAccess = access;
+            access.onLaunchApplication = ^(NSURL *url, void (^done)(NSRunningApplication *, NSError *)) {
+                YMFakeWindowAccess *strongAccess = weakFreshAccess;
+                launchedApp = [strongAccess installApp:99 name:@"FreshApp" bundle:@"test.freshapp" bundleURL:url];
+                // Initially only a non-ordinary splash window exists.
+                NSDictionary *splashID = @{@"pid": @99, @"windowID": @700, @"startSeconds": @1000,
+                                           @"startMicroseconds": @7, @"bundleID": @"test.freshapp"};
+                [strongAccess.cgWindows addObject:@{@"pid": @99, @"windowID": @700,
+                    @"frame": Frame(400, 300, 400, 260), @"layer": @0, @"onScreen": @YES, @"alpha": @1}];
+                strongAccess.axByPID[@99] = @[@{@"identity": splashID, @"frame": Frame(400, 300, 400, 260),
+                    @"ordinary": @NO, @"minimized": @NO, @"readable": @YES, @"positionSettable": @NO, @"element": @"splash"}];
+                done((NSRunningApplication *)launchedApp, nil);
+            };
+            NSDictionary *mainID = @{@"pid": @99, @"windowID": @701, @"startSeconds": @1000,
+                                     @"startMicroseconds": @7, @"bundleID": @"test.freshapp"};
+            id mainEl = @"fresh-main-win";
+            workspace.onOpenPoll = ^(NSUInteger pollNumber) {
+                if (pollNumber == 2) {
+                    [access.cgWindows removeAllObjects];
+                    NSDictionary *f = Frame(200, 150, 960, 700);
+                    [access.cgWindows addObject:@{@"pid": @99, @"windowID": @701,
+                        @"frame": f, @"layer": @0, @"onScreen": @YES, @"alpha": @1}];
+                    access.axByPID[@99] = @[@{@"identity": mainID, @"frame": f, @"ordinary": @YES,
+                        @"minimized": @NO, @"readable": @YES, @"positionSettable": @YES, @"element": mainEl}];
+                    access.elementFrames[[access elementKey:mainEl]] = f;
+                    access.elementIdentities[[access elementKey:mainEl]] = mainID;
+                    access.elementStates[[access elementKey:mainEl]] =
+                        @{@"ordinary": @YES, @"minimized": @NO, @"positionSettable": @YES};
+                }
+            };
+            __block BOOL openOK = NO;
+            __block YMWorkspaceOpenMode openMode = YMWorkspaceOpenModeNone;
+            __block NSUInteger openCount = 0;
+            [workspace openApplicationAtURL:freshURL onDisplayID:8
+                                 completion:^(BOOL ok, YMWorkspaceOpenMode mode, NSUInteger count, NSError *err) {
+                (void)err;
+                openOK = ok; openMode = mode; openCount = count;
+            }];
+            [workspace drainReads];
+            Check(openOK && openMode == YMWorkspaceOpenModeLaunched && openCount == 1,
+                  @"closed app launches in background and lands on virtual display after splash");
+            Check(access.launchCount == 1 && access.newWindowTriggerCount == 0,
+                  @"closed app uses launchApplicationAtURL once");
+            Check(YMWorkspaceFrameFits(access.elementFrames[[access elementKey:mainEl]],
+                                       RuntimeDisplay(8, 2560, YES, @"agent-a")),
+                  @"launched app main window fits inside virtual display 8");
+            [[NSFileManager defaultManager] removeItemAtURL:[freshURL URLByDeletingLastPathComponent] error:nil];
         }
 
         printf("App workspace runtime tests: %lu passed, %lu failed; no GUI or display calls executed.\n",

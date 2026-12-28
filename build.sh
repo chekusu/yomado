@@ -91,6 +91,7 @@ ym_flags=(
 /bin/cp -X "$ym_root/Info.plist" "$ym_bundle/Contents/Info.plist"
 /bin/cp -X "$ym_icon" "$ym_bundle/Contents/Resources/Yomado.icns"
 /bin/cp -X "$ym_root/ThirdPartyNotices/Sparkle-LICENSE.txt" "$ym_bundle/Contents/Resources/Sparkle-LICENSE.txt"
+/usr/bin/ditto --norsrc --noextattr "$ym_root/skills/yomado" "$ym_bundle/Contents/Resources/skills/yomado"
 /usr/bin/ditto --norsrc --noextattr "$ym_sparkle/Sparkle.framework" "$ym_bundle/Contents/Frameworks/Sparkle.framework"
 /usr/bin/xattr -cr "$ym_bundle"
 # Sparkle's nested code must use the same distribution identity as the host.

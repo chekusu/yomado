@@ -80,6 +80,9 @@
 @property BOOL simulateFinalRemovalRecoveryFailure;
 @property NSUInteger stopCalls;
 @property(copy) NSString *commandReplyStatus;
+@property(copy) NSDictionary *commandReplyExtra;
+@property(copy) NSString *capturedSkillPrompt;
+@property NSUInteger skillPromptWrites;
 @property NSUInteger showCalls;
 @property NSUInteger resumedTerminations;
 @property BOOL deferTopologyOperations;
@@ -138,7 +141,11 @@
     return profile;
 }
 - (void)displayCommandRespond:(NSString *)requestID status:(NSString *)status extra:(NSDictionary *)extra {
-    (void)requestID; (void)extra; self.commandReplyStatus=status;
+    (void)requestID; self.commandReplyStatus=status; self.commandReplyExtra=extra;
+}
+- (void)writeAgentSkillPromptToPasteboard:(NSString *)prompt {
+    self.skillPromptWrites++;
+    self.capturedSkillPrompt = prompt;
 }
 - (void)stop:(id)sender {
     (void)sender; self.stopCalls++;
@@ -236,6 +243,37 @@
 - (void)reportApplicationError:(NSError *)error fallback:(NSString *)fallback {
     (void)error; (void)fallback;
     self.applicationErrors++;
+}
+@end
+
+@interface YMOpenCommandWorkspace : NSObject
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSURL *> *bundleURLs;
+@property(nonatomic) BOOL openSucceeded;
+@property(nonatomic) YMWorkspaceOpenMode openMode;
+@property(nonatomic) NSUInteger openPlacedCount;
+@property(nonatomic, strong) NSError *openError;
+@property(nonatomic) CGDirectDisplayID lastTargetDisplayID;
+@property(nonatomic, strong) NSURL *lastOpenedURL;
+@end
+@implementation YMOpenCommandWorkspace
+- (instancetype)init {
+    if ((self = [super init])) {
+        _bundleURLs = [NSMutableDictionary dictionary];
+        _openSucceeded = YES;
+        _openMode = YMWorkspaceOpenModeNewWindow;
+        _openPlacedCount = 1;
+    }
+    return self;
+}
+- (NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleID {
+    return self.bundleURLs[bundleID];
+}
+- (void)openApplicationAtURL:(NSURL *)URL
+                 onDisplayID:(CGDirectDisplayID)displayID
+                  completion:(void (^)(BOOL, YMWorkspaceOpenMode, NSUInteger, NSError *))completion {
+    self.lastOpenedURL = URL;
+    self.lastTargetDisplayID = displayID;
+    if (completion) completion(self.openSucceeded, self.openMode, self.openPlacedCount, self.openError);
 }
 @end
 
@@ -2399,6 +2437,149 @@ int main(void) {
                    && ![controller savedProfileRows].firstObject.canStart,
                    "starting state wins over ordinary actions");
             Expect(NSApp == nil, "projection helpers stay headless");
+        }
+
+        // --- Display command: --display open ---
+        {
+            NSString *tempRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"yomado-open-cmd-%@", NSUUID.UUID.UUIDString]];
+            NSString *chromeBundlePath = [tempRoot stringByAppendingPathComponent:@"Google Chrome.app"];
+            NSString *contentsPath = [chromeBundlePath stringByAppendingPathComponent:@"Contents"];
+            [NSFileManager.defaultManager createDirectoryAtPath:contentsPath
+                                    withIntermediateDirectories:YES attributes:nil error:nil];
+            NSDictionary *plist = @{@"CFBundleIdentifier": @"com.google.Chrome",
+                                    @"CFBundleName": @"Google Chrome",
+                                    @"CFBundlePackageType": @"APPL"};
+            [plist writeToFile:[contentsPath stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+            NSURL *chromeURL = [NSURL fileURLWithPath:chromeBundlePath];
+
+            YMFakeTopology *topology; YMFakeDisplay *display; YMManagedDisplay *profile, *sibling;
+            YMFakeController *controller = Controller(&topology, &display, &profile, &sibling);
+            profile.friendlyName = @"AgentScreen";
+            profile.width = 1920; profile.height = 1080;
+            controller.displayProfilesPreferenceStore = [@{@"YMDisplayCommandsEnabled": @NO} mutableCopy];
+            controller.inventorySnapshotProvider = ^NSArray<NSDictionary *> *{
+                return @[@{@"displayID": @(display.fixtureID), @"x": @2560, @"y": @0,
+                           @"logicalWidth": @1920, @"logicalHeight": @1080,
+                           @"isVirtual": @YES, @"isActive": @YES, @"isOnline": @YES}];
+            };
+            YMOpenCommandWorkspace *openWorkspace = [YMOpenCommandWorkspace new];
+            openWorkspace.bundleURLs[@"com.google.Chrome"] = chromeURL;
+            controller.appWorkspace = (YMAppWorkspace *)(id)openWorkspace;
+
+            void (^sendOpen)(NSDictionary *) = ^(NSDictionary *payload) {
+                controller.commandReplyStatus = nil;
+                controller.commandReplyExtra = nil;
+                NSNotification *note = [NSNotification notificationWithName:@"dev.chekusu.yomado.display.request"
+                    object:@"dev.chekusu.yomado" userInfo:payload];
+                [controller displayCommandReceived:note];
+            };
+
+            sendOpen(@{@"requestID": @"req-disabled", @"action": @"open",
+                       @"name": @"AgentScreen", @"app": @"com.google.Chrome"});
+            Expect([controller.commandReplyStatus isEqualToString:@"disabled"],
+                   "--display open respects YMDisplayCommandsEnabled");
+
+            controller.displayProfilesPreferenceStore[@"YMDisplayCommandsEnabled"] = @YES;
+            sendOpen(@{@"requestID": @"req-noapp", @"action": @"open", @"name": @"AgentScreen"});
+            Expect([controller.commandReplyStatus isEqualToString:@"failed"],
+                   "--display open requires --app");
+
+            sendOpen(@{@"requestID": @"req-stopped", @"action": @"open",
+                       @"name": @"AgentScreen", @"app": @"com.google.Chrome"});
+            Expect([controller.commandReplyStatus isEqualToString:@"failed"] &&
+                   [controller.commandReplyExtra[@"message"] containsString:@"not running"],
+                   "--display open refuses stopped virtual display");
+
+            [controller create:nil];
+            Expect(profile.display.isCreated && profile.topologyVerified, "display running for open tests");
+
+            controller.appOperationInProgress = YES;
+            sendOpen(@{@"requestID": @"req-busy", @"action": @"open",
+                       @"name": @"AgentScreen", @"app": @"com.google.Chrome"});
+            Expect([controller.commandReplyStatus isEqualToString:@"busy"],
+                   "--display open reports busy while another app operation is running");
+            controller.appOperationInProgress = NO;
+
+            openWorkspace.openSucceeded = YES;
+            openWorkspace.openMode = YMWorkspaceOpenModeNewWindow;
+            openWorkspace.openPlacedCount = 1;
+            sendOpen(@{@"requestID": @"req-open-new", @"action": @"open",
+                       @"name": @"AgentScreen", @"app": @"com.google.Chrome"});
+            Expect([controller.commandReplyStatus isEqualToString:@"ok"] &&
+                   [controller.commandReplyExtra[@"app"][@"mode"] isEqualToString:@"new-window"] &&
+                   [controller.commandReplyExtra[@"app"][@"placedWindows"] unsignedIntegerValue] == 1 &&
+                   [controller.commandReplyExtra[@"app"][@"bundleIdentifier"] isEqualToString:@"com.google.Chrome"] &&
+                   openWorkspace.lastTargetDisplayID == display.fixtureID,
+                   "--display open returns new-window reply for already-open Chrome");
+
+            openWorkspace.openMode = YMWorkspaceOpenModeLaunched;
+            sendOpen(@{@"requestID": @"req-open-path", @"action": @"open",
+                       @"name": @"AgentScreen", @"app": chromeBundlePath});
+            Expect([controller.commandReplyStatus isEqualToString:@"ok"] &&
+                   [controller.commandReplyExtra[@"app"][@"mode"] isEqualToString:@"launched"],
+                   "--display open accepts explicit .app path and reports launched mode");
+
+            NSUInteger priorShows = controller.showCalls;
+            openWorkspace.openSucceeded = NO;
+            openWorkspace.openError = [NSError errorWithDomain:YMAppWorkspaceErrorDomain code:21
+                userInfo:@{NSLocalizedDescriptionKey: @"Single-window app refused."}];
+            sendOpen(@{@"requestID": @"req-open-refused", @"action": @"open",
+                       @"name": @"AgentScreen", @"app": @"com.google.Chrome"});
+            Expect([controller.commandReplyStatus isEqualToString:@"failed"] &&
+                   [controller.commandReplyExtra[@"message"] isEqualToString:@"Single-window app refused."] &&
+                   controller.showCalls == priorShows,
+                   "--display open failure stays headless and surfaces error message");
+
+            [NSFileManager.defaultManager removeItemAtPath:tempRoot error:nil];
+            Expect(NSApp == nil, "--display open tests stay headless");
+        }
+
+        // --- One-click copy Agent Skill setup prompt ---
+        {
+            YMFakeTopology *topology; YMFakeDisplay *display; YMManagedDisplay *profile, *sibling;
+            YMFakeController *controller = Controller(&topology, &display, &profile, &sibling);
+            NSString *customPrompt = [controller agentSkillSetupPromptForBundlePath:@"/Users/test/My Apps/Yomado.app"];
+            Expect([customPrompt containsString:@"\"/Users/test/My Apps/Yomado.app/Contents/Resources/skills/yomado/SKILL.md\""] &&
+                   [customPrompt containsString:@"\"/Users/test/My Apps/Yomado.app/Contents/MacOS/Yomado\" --display list"] &&
+                   [customPrompt containsString:@"YMDisplayCommandsEnabled -bool true"] &&
+                   [customPrompt containsString:@"--display open --name <Agent> --app <bundle-id-or-app>"],
+                   "agent skill prompt quotes bundle paths and includes display open setup");
+
+            NSString *fallbackPrompt = [controller agentSkillSetupPromptForBundlePath:@"/tmp/controller-tests"];
+            Expect([fallbackPrompt containsString:@"\"/Applications/Yomado.app/Contents/Resources/skills/yomado/SKILL.md\""],
+                   "non-bundle executable path falls back to /Applications/Yomado.app");
+
+            controller.previewMode = YES;
+            [controller copyAgentSkillSetup:nil];
+            Expect(controller.skillPromptWrites == 0, "preview mode never writes to pasteboard");
+
+            controller.previewMode = NO;
+            [controller copyAgentSkillSetup:nil];
+            Expect(controller.skillPromptWrites == 1 &&
+                   [controller.capturedSkillPrompt containsString:@"SKILL.md"] &&
+                   [controller.capturedSkillPrompt containsString:@"YMDisplayCommandsEnabled"] &&
+                   [controller.capturedSkillPrompt containsString:@"--strategy=ax"],
+                   "copyAgentSkillSetup writes ready-to-paste setup prompt once");
+
+            controller.displayProfilesPreferenceStore = [NSMutableDictionary dictionary];
+            Expect(controller.pointerGuardEnabled, "pointer guard defaults to enabled");
+            [controller togglePointerGuard:nil];
+            Expect(!controller.pointerGuardEnabled &&
+                   [controller.displayProfilesPreferenceStore[@"YMPointerGuardDisabled"] boolValue],
+                   "togglePointerGuard persists disabled preference");
+            [controller togglePointerGuard:nil];
+            Expect(controller.pointerGuardEnabled, "second togglePointerGuard re-enables pointer guard");
+
+            YMInputLeaseCenter *unstartedLeases = [[YMInputLeaseCenter alloc] init];
+            Expect(unstartedLeases.pointerGuardEnabled, "lease center defaults pointerGuardEnabled to YES");
+            [unstartedLeases updatePointerGuardWithDisplaySnapshot:@[
+                @{@"displayID": @1, @"x": @0, @"y": @0, @"logicalWidth": @2048, @"logicalHeight": @1152,
+                  @"isMain": @YES, @"isVirtual": @NO, @"isActive": @YES, @"isOnline": @YES},
+                @{@"displayID": @8, @"x": @2048, @"y": @0, @"logicalWidth": @1920, @"logicalHeight": @1080,
+                  @"isMain": @NO, @"isVirtual": @YES, @"isActive": @YES, @"isOnline": @YES}
+            ] ownedVirtualDisplayIDs:@[@8] accessibilityTrusted:NO];
+            Expect(NSApp == nil, "one-click agent skill prompt and unstarted pointer guard stay headless");
         }
 
         Expect(NSApp == nil,"all controller tests leave NSApplication uninitialized");

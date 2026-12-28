@@ -79,6 +79,12 @@ static const NSUInteger kYMInventoryMaxCGCandidates = 512;
     return self;
 }
 - (BOOL)accessibilityTrusted { return [self.windowAccess accessibilityTrusted]; }
+- (nullable NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleIdentifier {
+    if (!bundleIdentifier.length) return nil;
+    if ([self.windowAccess respondsToSelector:@selector(URLForApplicationWithBundleIdentifier:)])
+        return [self.windowAccess URLForApplicationWithBundleIdentifier:bundleIdentifier];
+    return nil;
+}
 - (BOOL)isSystemPresentationApplication:(NSRunningApplication *)application {
     // Stage Manager's system-owned surfaces have no ordinary AX counterpart.
     // A bundle identifier alone must not let a third-party app evade close guards.
@@ -99,6 +105,10 @@ static const NSUInteger kYMInventoryMaxCGCandidates = 512;
 }
 - (void)publishInventoryRead:(dispatch_block_t)publish {
     dispatch_async(dispatch_get_main_queue(), publish);
+}
+- (void)scheduleOpenPollAfter:(NSTimeInterval)delay block:(dispatch_block_t)block {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), block);
 }
 - (NSTimeInterval)inventoryTime {
     return NSProcessInfo.processInfo.systemUptime;
@@ -1203,6 +1213,295 @@ static const NSUInteger kYMInventoryMaxCGCandidates = 512;
 }
 - (BOOL)moveApplicationAtURL:(NSURL *)URL fromDisplayID:(CGDirectDisplayID)sourceID toDisplayID:(CGDirectDisplayID)ID error:(NSError **)error {
     return [self performMoveApplicationAtURL:URL sourceFilter:@(sourceID) toDisplayID:ID error:error];
+}
+- (void)finishOpenWithSuccess:(BOOL)succeeded
+                         mode:(YMWorkspaceOpenMode)mode
+                  placedCount:(NSUInteger)placed
+                       status:(NSString *)status
+                        error:(NSError *)error
+                   completion:(void (^)(BOOL, YMWorkspaceOpenMode, NSUInteger, NSError *))completion {
+    if (status.length) self.statusText = status;
+    self.operationInProgress = NO;
+    [self invalidateInventoryForMutation];
+    [self refreshInventory];
+    if (completion) completion(succeeded, mode, placed, error);
+}
+- (NSError *)workspaceErrorWithCode:(NSInteger)code text:(NSString *)text {
+    return [NSError errorWithDomain:YMAppWorkspaceErrorDomain
+                               code:code
+                           userInfo:@{NSLocalizedDescriptionKey: text}];
+}
+- (NSArray<NSRunningApplication *> *)matchingApplicationsForBundleIdentifier:(NSString *)bundleID
+                                                                canonicalURL:(NSURL *)canonical
+                                                           seededApplication:(NSRunningApplication *)seeded {
+    NSMutableArray<NSRunningApplication *> *exact = [NSMutableArray array];
+    NSMutableArray<NSRunningApplication *> *fallback = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *seenPIDs = [NSMutableSet set];
+    for (NSRunningApplication *app in [self.windowAccess applicationsForBundleIdentifier:bundleID]) {
+        if (!app || app.terminated) continue;
+        [seenPIDs addObject:@(app.processIdentifier)];
+        NSURL *appURL = app.bundleURL.isFileURL
+            ? app.bundleURL.URLByResolvingSymlinksInPath.URLByStandardizingPath : nil;
+        if (canonical && appURL && [appURL isEqual:canonical]) [exact addObject:app];
+        else [fallback addObject:app];
+    }
+    NSMutableArray<NSRunningApplication *> *result = exact.count ? exact : fallback;
+    if (seeded && !seeded.terminated && ![seenPIDs containsObject:@(seeded.processIdentifier)])
+        [result addObject:seeded];
+    return result;
+}
+- (void)pollOpenForBundleIdentifier:(NSString *)bundleID
+                       canonicalURL:(NSURL *)canonical
+                  seededApplication:(NSRunningApplication *)seeded
+                    preExistingKeys:(NSSet<NSString *> *)preExistingKeys
+                    targetDisplayID:(CGDirectDisplayID)ID
+                               mode:(YMWorkspaceOpenMode)mode
+                       pollInterval:(NSTimeInterval)pollInterval
+                           deadline:(NSTimeInterval)deadline
+                         completion:(void (^)(BOOL, YMWorkspaceOpenMode, NSUInteger, NSError *))completion {
+    NSAssert(NSThread.isMainThread, @"App workspace is main-thread only.");
+    NSDictionary *target = [self display:ID];
+    if (![self.ownedIDs containsObject:@(ID)] || ![self displayStillCurrent:target]) {
+        NSError *err = [self workspaceErrorWithCode:8 text:@"目标虚拟屏不可用，已停止移入新建窗口。"];
+        [self finishOpenWithSuccess:NO mode:YMWorkspaceOpenModeNone placedCount:0
+                             status:err.localizedDescription error:err completion:completion];
+        return;
+    }
+    NSArray *cgAll = [self.windowAccess visibleWindows];
+    NSArray<NSRunningApplication *> *apps =
+        [self matchingApplicationsForBundleIdentifier:bundleID canonicalURL:canonical seededApplication:seeded];
+    if (cgAll && apps.count > 0) {
+        NSMutableArray<NSDictionary *> *readyOperations = [NSMutableArray array];
+        BOOL converged = YES;
+        for (NSRunningApplication *app in apps) {
+            if (app.terminated) continue;
+            NSMutableArray<NSDictionary *> *newCG = [NSMutableArray array];
+            for (NSDictionary *cg in cgAll) {
+                if ([cg[@"pid"] intValue] != app.processIdentifier) continue;
+                NSString *key = YMWorkspaceWindowKey(cg[@"pid"], cg[@"windowID"]);
+                if (![preExistingKeys containsObject:key]) [newCG addObject:cg];
+            }
+            NSDictionary *obs = [self.windowAccess observeApplication:app
+                                                             deadline:[self inventoryTime] + 0.5];
+            if (app.terminated) continue;
+            if (![obs isKindOfClass:NSDictionary.class] ||
+                ![obs[@"complete"] isKindOfClass:NSNumber.class] || ![obs[@"complete"] boolValue]) {
+                converged = NO;
+                break;
+            }
+            NSArray *axAll = [obs[@"windows"] isKindOfClass:NSArray.class] ? obs[@"windows"] : @[];
+            NSMutableArray<NSDictionary *> *newAX = [NSMutableArray array];
+            for (NSDictionary *ax in axAll) {
+                NSDictionary *identity = ax[@"identity"];
+                if (![identity isKindOfClass:NSDictionary.class]) { converged = NO; break; }
+                NSString *key = YMWorkspaceWindowKey(identity[@"pid"], identity[@"windowID"]);
+                if (![preExistingKeys containsObject:key]) [newAX addObject:ax];
+            }
+            if (!converged) break;
+            if (!newCG.count && !newAX.count) continue;
+            NSDictionary *newSnapshot = YMWorkspaceNormalizeWindowSnapshot(newCG, newAX, YES, self.displays);
+            if (!YMWorkspaceNewWindowSnapshotReady(newSnapshot)) {
+                converged = NO;
+                break;
+            }
+            for (NSDictionary *window in newSnapshot[@"windows"])
+                [readyOperations addObject:@{@"application": app, @"window": window}];
+        }
+        if (converged && readyOperations.count > 0) {
+            NSUInteger placed = 0;
+            for (NSDictionary *op in readyOperations) {
+                NSRunningApplication *app = op[@"application"];
+                NSDictionary *window = op[@"window"];
+                id element = window[@"element"];
+                NSDictionary *identity = window[@"identity"];
+                NSDictionary *live = [self.windowAccess observeElement:element];
+                if (!live || !YMWorkspaceSameWindowIdentity(live[@"identity"], identity) ||
+                    ![live[@"ordinary"] boolValue] || [live[@"minimized"] boolValue] ||
+                    ![live[@"positionSettable"] boolValue] || !YMWorkspaceGeometry(live[@"frame"])) {
+                    NSError *err = [self workspaceErrorWithCode:12 text:@"新建窗口状态变化，未能移入目标虚拟屏。"];
+                    [self finishOpenWithSuccess:NO mode:YMWorkspaceOpenModeNone placedCount:0
+                                         status:err.localizedDescription error:err completion:completion];
+                    return;
+                }
+                if (!YMWorkspaceFrameFits(live[@"frame"], target)) {
+                    NSDictionary *destination = YMWorkspaceFrameOnDisplay(live[@"frame"], nil, target);
+                    if (!destination || ![self placeElement:element frame:destination display:target
+                                                application:app expectedIdentity:identity]) {
+                        NSError *err = [self workspaceErrorWithCode:12 text:@"新建窗口未能移入目标虚拟屏。"];
+                        [self finishOpenWithSuccess:NO mode:YMWorkspaceOpenModeNone placedCount:0
+                                             status:err.localizedDescription error:err completion:completion];
+                        return;
+                    }
+                }
+                placed++;
+            }
+            NSString *status = mode == YMWorkspaceOpenModeNewWindow
+                ? [NSString stringWithFormat:@"已在虚拟屏新建 %lu 个窗口，原有窗口保持不变。", (unsigned long)placed]
+                : [NSString stringWithFormat:@"已在虚拟屏打开 %lu 个窗口。", (unsigned long)placed];
+            [self finishOpenWithSuccess:YES mode:mode placedCount:placed
+                                 status:status error:nil completion:completion];
+            return;
+        }
+    }
+    if ([self inventoryTime] >= deadline) {
+        NSString *text = mode == YMWorkspaceOpenModeNewWindow
+            ? @"等待新建窗口超时；未移动原有窗口。"
+            : @"等待应用主窗口出现超时；请确认应用支持普通窗口。";
+        NSError *err = [self workspaceErrorWithCode:22 text:text];
+        [self finishOpenWithSuccess:NO mode:YMWorkspaceOpenModeNone placedCount:0
+                             status:err.localizedDescription error:err completion:completion];
+        return;
+    }
+    __weak YMAppWorkspace *weakSelf = self;
+    [self scheduleOpenPollAfter:pollInterval block:^{
+        YMAppWorkspace *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf pollOpenForBundleIdentifier:bundleID
+                                   canonicalURL:canonical
+                              seededApplication:seeded
+                                preExistingKeys:preExistingKeys
+                                targetDisplayID:ID
+                                           mode:mode
+                                   pollInterval:pollInterval
+                                       deadline:deadline
+                                     completion:completion];
+    }];
+}
+- (void)openApplicationAtURL:(NSURL *)URL
+                 onDisplayID:(CGDirectDisplayID)ID
+                  completion:(void (^)(BOOL, YMWorkspaceOpenMode, NSUInteger, NSError *))completion {
+    NSAssert(NSThread.isMainThread, @"App workspace is main-thread only.");
+    NSError *error = nil;
+    if (![self preflight:&error]) {
+        if (completion) completion(NO, YMWorkspaceOpenModeNone, 0, error);
+        return;
+    }
+    NSDictionary *target = [self display:ID];
+    if (![self.ownedIDs containsObject:@(ID)] || ![self displayStillCurrent:target]) {
+        [self fail:&error code:8 text:@"目标虚拟屏不可用，请先创建虚拟屏。"];
+        if (completion) completion(NO, YMWorkspaceOpenModeNone, 0, error);
+        return;
+    }
+    NSURL *canonical = URL.isFileURL ? URL.URLByResolvingSymlinksInPath.URLByStandardizingPath : nil;
+    NSBundle *bundle = canonical ? [NSBundle bundleWithURL:canonical] : nil;
+    if (![canonical.pathExtension.lowercaseString isEqualToString:@"app"] || !bundle.bundleIdentifier.length) {
+        [self fail:&error code:9 text:@"请指定一个有效的 macOS 应用（.app）。"];
+        if (completion) completion(NO, YMWorkspaceOpenModeNone, 0, error);
+        return;
+    }
+    NSString *bundleID = bundle.bundleIdentifier;
+    if (![self genericBundleAllowed:bundleID error:&error]) {
+        if (completion) completion(NO, YMWorkspaceOpenModeNone, 0, error);
+        return;
+    }
+    NSArray<NSRunningApplication *> *runningApps =
+        [self matchingApplicationsForBundleIdentifier:bundleID canonicalURL:canonical seededApplication:nil];
+    NSMutableSet<NSString *> *preExistingKeys = [NSMutableSet set];
+    BOOL hasExistingWindows = NO;
+    if (runningApps.count > 0) {
+        NSArray *cgAll = [self.windowAccess visibleWindows];
+        if (!cgAll) {
+            [self fail:&error code:3 text:@"无法读取窗口清单，尚未打开或移动任何窗口。"];
+            if (completion) completion(NO, YMWorkspaceOpenModeNone, 0, error);
+            return;
+        }
+        for (NSRunningApplication *app in runningApps) {
+            if (app.terminated) continue;
+            for (NSDictionary *cg in cgAll) {
+                if ([cg[@"pid"] intValue] != app.processIdentifier) continue;
+                [preExistingKeys addObject:YMWorkspaceWindowKey(cg[@"pid"], cg[@"windowID"])];
+                if (YMWorkspaceCGCandidateVisible(cg) && YMWorkspaceCGMeetsOldSize(cg[@"frame"]))
+                    hasExistingWindows = YES;
+            }
+            NSDictionary *obs = [self.windowAccess observeApplication:app
+                                                             deadline:[self inventoryTime] + 0.8];
+            if (app.terminated) continue;
+            if (![obs isKindOfClass:NSDictionary.class] ||
+                ![obs[@"complete"] isKindOfClass:NSNumber.class] || ![obs[@"complete"] boolValue]) {
+                [self fail:&error code:6 text:@"应用暂时没有响应窗口查询；为保护当前工作，未移动原有窗口。"];
+                if (completion) completion(NO, YMWorkspaceOpenModeNone, 0, error);
+                return;
+            }
+            NSArray *axWindows = [obs[@"windows"] isKindOfClass:NSArray.class] ? obs[@"windows"] : @[];
+            if (axWindows.count > 0) hasExistingWindows = YES;
+            for (NSDictionary *ax in axWindows) {
+                NSDictionary *identity = ax[@"identity"];
+                if (YMWorkspaceCGCandidateIdentity(identity))
+                    [preExistingKeys addObject:YMWorkspaceWindowKey(identity[@"pid"], identity[@"windowID"])];
+            }
+        }
+    }
+
+    self.operationInProgress = YES;
+    [self invalidateInventoryForMutation];
+    NSSet<NSString *> *frozenKeys = [preExistingKeys copy];
+
+    if (runningApps.count > 0 && hasExistingWindows) {
+        BOOL triggered = [self.windowAccess respondsToSelector:@selector(triggerNewWindowForApplication:)] &&
+            [self.windowAccess triggerNewWindowForApplication:runningApps.firstObject];
+        if (!triggered) {
+            NSError *err = [self workspaceErrorWithCode:21
+                text:@"该应用已打开，但不支持新建独立窗口；为避免打扰当前工作，未移动原有窗口。"];
+            [self finishOpenWithSuccess:NO mode:YMWorkspaceOpenModeNone placedCount:0
+                                 status:err.localizedDescription error:err completion:completion];
+            return;
+        }
+        [self pollOpenForBundleIdentifier:bundleID
+                             canonicalURL:canonical
+                        seededApplication:runningApps.firstObject
+                          preExistingKeys:frozenKeys
+                          targetDisplayID:ID
+                                     mode:YMWorkspaceOpenModeNewWindow
+                             pollInterval:0.08
+                                 deadline:[self inventoryTime] + 4.0
+                               completion:completion];
+        return;
+    }
+
+    if (runningApps.count > 0 &&
+        [self.windowAccess respondsToSelector:@selector(triggerNewWindowForApplication:)] &&
+        [self.windowAccess triggerNewWindowForApplication:runningApps.firstObject]) {
+        [self pollOpenForBundleIdentifier:bundleID
+                             canonicalURL:canonical
+                        seededApplication:runningApps.firstObject
+                          preExistingKeys:frozenKeys
+                          targetDisplayID:ID
+                                     mode:YMWorkspaceOpenModeLaunched
+                             pollInterval:0.08
+                                 deadline:[self inventoryTime] + 4.0
+                               completion:completion];
+        return;
+    }
+
+    if (![self.windowAccess respondsToSelector:@selector(launchApplicationAtURL:completion:)]) {
+        NSError *err = [self workspaceErrorWithCode:23 text:@"当前运行环境不支持后台启动应用。"];
+        [self finishOpenWithSuccess:NO mode:YMWorkspaceOpenModeNone placedCount:0
+                             status:err.localizedDescription error:err completion:completion];
+        return;
+    }
+
+    __weak YMAppWorkspace *weakSelf = self;
+    NSTimeInterval waitSeconds = runningApps.count > 0 ? 6.0 : 8.0;
+    [self.windowAccess launchApplicationAtURL:canonical
+                                   completion:^(NSRunningApplication *launched, NSError *launchError) {
+        YMAppWorkspace *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (!launched || launchError) {
+            NSError *err = [strongSelf workspaceErrorWithCode:23 text:@"无法启动这个应用，尚未打开窗口。"];
+            [strongSelf finishOpenWithSuccess:NO mode:YMWorkspaceOpenModeNone placedCount:0
+                                       status:err.localizedDescription error:err completion:completion];
+            return;
+        }
+        [strongSelf pollOpenForBundleIdentifier:bundleID
+                                   canonicalURL:canonical
+                              seededApplication:launched
+                                preExistingKeys:frozenKeys
+                                targetDisplayID:ID
+                                           mode:YMWorkspaceOpenModeLaunched
+                                   pollInterval:0.10
+                                       deadline:[strongSelf inventoryTime] + waitSeconds
+                                     completion:completion];
+    }];
 }
 - (BOOL)performRestoreBundle:(NSString *)bundle sourceID:(CGDirectDisplayID)sourceID physicalTarget:(NSDictionary *)physicalTarget error:(NSError **)error {
     if (!YMWorkspaceGenericRestoreAllowed(bundle)) return [self fail:error code:4 text:@"请先把 yomado 控制面板移回实体屏，再关闭此虚拟屏。"];
