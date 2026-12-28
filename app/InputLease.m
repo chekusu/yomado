@@ -58,9 +58,45 @@ static NSScreen *YMLeasePrimaryScreen(void) {
 @property(nonatomic) BOOL hasPreviousCursor;
 @property(nonatomic) NSMutableDictionary<NSString *, NSString *> *endedLeases;
 @property(nonatomic) BOOL started;
+@property(nonatomic, copy) NSArray<NSValue *> *physicalRects;
+@property(nonatomic) NSRect mainPhysicalRect;
+@property(nonatomic, copy) NSArray<NSValue *> *ownedVirtualRects;
+@property(nonatomic) NSPoint lastPhysicalCursor;
+@property(nonatomic) BOOL hasLastPhysicalCursor;
+@property(nonatomic) NSTimeInterval lastSyntheticVirtualTime;
+@property(nonatomic) NSTimeInterval syntheticButtonDownSince;
+@property(nonatomic) BOOL syntheticButtonDown;
+@property(nonatomic, nullable) id globalPointerMonitor;
+@property(nonatomic, nullable) id localPointerMonitor;
+@property(nonatomic, nullable) NSTimer *pointerGuardTimer;
+- (CGEventRef)handlePointerCGEvent:(CGEventRef)event type:(CGEventType)type fromTap:(BOOL)fromTap;
 @end
 
-@implementation YMInputLeaseCenter
+static CGEventRef YMPointerGuardTapCallback(CGEventTapProxy proxy, CGEventType type,
+                                            CGEventRef event, void *userInfo) {
+    (void)proxy;
+    YMInputLeaseCenter *center = (__bridge YMInputLeaseCenter *)userInfo;
+    return center ? [center handlePointerCGEvent:event type:type fromTap:YES] : event;
+}
+
+@implementation YMInputLeaseCenter {
+    CFMachPortRef _pointerEventTap;
+    CFRunLoopSourceRef _pointerEventTapSource;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _pointerGuardEnabled = YES;
+        _physicalRects = @[];
+        _ownedVirtualRects = @[];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [self teardownPointerGuardMonitors];
+}
 
 - (void)start {
     if (self.started) return;
@@ -75,6 +111,7 @@ static NSScreen *YMLeasePrimaryScreen(void) {
 
 - (void)stop {
     if (!self.started) return;
+    [self teardownPointerGuardMonitors];
     if (self.prompt) [self finishPromptGranted:NO status:@"denied"];
     [self endActiveLeaseWithReason:@"quit"];
     [YMLeaseBus() removeObserver:self];
@@ -361,11 +398,274 @@ static NSScreen *YMLeasePrimaryScreen(void) {
 
 - (void)restorePreviousControls {
     if (self.hasPreviousCursor) {
-        CGWarpMouseCursorPosition(self.previousCursor);
-        CGAssociateMouseAndMouseCursorPosition(true);
+        [self warpCursorWithoutSuppression:NSMakePoint(self.previousCursor.x, self.previousCursor.y)];
     }
     NSRunningApplication *previous = self.previousApplication;
     if (previous && !previous.terminated && !previous.active) [previous activateWithOptions:0];
+}
+
+#pragma mark - Pointer guard
+
+- (void)setPointerGuardEnabled:(BOOL)pointerGuardEnabled {
+    if (_pointerGuardEnabled == pointerGuardEnabled) return;
+    _pointerGuardEnabled = pointerGuardEnabled;
+    if (!pointerGuardEnabled) [self teardownPointerGuardMonitors];
+}
+
+- (void)warpCursorWithoutSuppression:(NSPoint)destination {
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
+    if (source) {
+        CGEventSourceSetLocalEventsSuppressionInterval(source, 0.0);
+        CFRelease(source);
+    }
+    CGWarpMouseCursorPosition(CGPointMake(destination.x, destination.y));
+    CGAssociateMouseAndMouseCursorPosition(true);
+}
+
+- (void)teardownPointerEventTap {
+    if (_pointerEventTapSource) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), _pointerEventTapSource, kCFRunLoopCommonModes);
+        CFRelease(_pointerEventTapSource);
+        _pointerEventTapSource = NULL;
+    }
+    if (_pointerEventTap) {
+        CFMachPortInvalidate(_pointerEventTap);
+        CFRelease(_pointerEventTap);
+        _pointerEventTap = NULL;
+    }
+}
+
+- (void)removeFallbackPointerMonitors {
+    if (self.globalPointerMonitor) {
+        [NSEvent removeMonitor:self.globalPointerMonitor];
+        self.globalPointerMonitor = nil;
+    }
+    if (self.localPointerMonitor) {
+        [NSEvent removeMonitor:self.localPointerMonitor];
+        self.localPointerMonitor = nil;
+    }
+}
+
+- (void)teardownPointerGuardMonitors {
+    [self teardownPointerEventTap];
+    [self removeFallbackPointerMonitors];
+    [self.pointerGuardTimer invalidate];
+    self.pointerGuardTimer = nil;
+    self.syntheticButtonDown = NO;
+}
+
+- (void)installPointerEventTapIfPossible {
+    if (_pointerEventTap) return;
+    CGEventMask mask =
+        CGEventMaskBit(kCGEventMouseMoved) |
+        CGEventMaskBit(kCGEventLeftMouseDragged) |
+        CGEventMaskBit(kCGEventRightMouseDragged) |
+        CGEventMaskBit(kCGEventOtherMouseDragged) |
+        CGEventMaskBit(kCGEventLeftMouseDown) |
+        CGEventMaskBit(kCGEventLeftMouseUp) |
+        CGEventMaskBit(kCGEventRightMouseDown) |
+        CGEventMaskBit(kCGEventRightMouseUp) |
+        CGEventMaskBit(kCGEventOtherMouseDown) |
+        CGEventMaskBit(kCGEventOtherMouseUp) |
+        CGEventMaskBit(kCGEventScrollWheel);
+    CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
+                                         kCGEventTapOptionDefault, mask,
+                                         YMPointerGuardTapCallback, (__bridge void *)self);
+    if (!tap) return;
+    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+    if (!source) {
+        CFMachPortInvalidate(tap);
+        CFRelease(tap);
+        return;
+    }
+    _pointerEventTap = tap;
+    _pointerEventTapSource = source;
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+    CGEventTapEnable(tap, true);
+    [self removeFallbackPointerMonitors];
+}
+
+- (void)installFallbackPointerMonitorsIfNeeded {
+    if (_pointerEventTap || self.globalPointerMonitor) return;
+    NSEventMask mask = NSEventMaskMouseMoved |
+        NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged |
+        NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
+        NSEventMaskRightMouseDown | NSEventMaskRightMouseUp |
+        NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp |
+        NSEventMaskScrollWheel;
+    __weak YMInputLeaseCenter *weakSelf = self;
+    self.globalPointerMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mask
+                                                                       handler:^(NSEvent *event) {
+        CGEventRef cg = event.CGEvent;
+        if (cg) [weakSelf handlePointerCGEvent:cg type:CGEventGetType(cg) fromTap:NO];
+    }];
+    self.localPointerMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
+                                                                     handler:^NSEvent *(NSEvent *event) {
+        CGEventRef cg = event.CGEvent;
+        if (cg) [weakSelf handlePointerCGEvent:cg type:CGEventGetType(cg) fromTap:NO];
+        return event;
+    }];
+}
+
+- (void)updatePointerGuardWithDisplaySnapshot:(NSArray<NSDictionary *> *)snapshot
+                       ownedVirtualDisplayIDs:(NSArray<NSNumber *> *)ownedIDs
+                         accessibilityTrusted:(BOOL)accessibilityTrusted {
+    NSSet<NSNumber *> *ownedSet = [NSSet setWithArray:ownedIDs ?: @[]];
+    NSMutableArray<NSValue *> *physical = [NSMutableArray array];
+    NSMutableArray<NSValue *> *ownedVirtual = [NSMutableArray array];
+    NSRect mainRect = NSZeroRect;
+    BOOL hasMain = NO;
+
+    for (NSDictionary *item in snapshot) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        if (![item[@"isActive"] boolValue] || ![item[@"isOnline"] boolValue]) continue;
+        NSDictionary *bounds = [item[@"bounds"] isKindOfClass:NSDictionary.class] ? item[@"bounds"] : nil;
+        NSNumber *rx = bounds[@"x"] ?: item[@"x"];
+        NSNumber *ry = bounds[@"y"] ?: item[@"y"];
+        NSNumber *rw = bounds[@"width"] ?: item[@"logicalWidth"];
+        NSNumber *rh = bounds[@"height"] ?: item[@"logicalHeight"];
+        if (![rx isKindOfClass:NSNumber.class] || ![ry isKindOfClass:NSNumber.class] ||
+            ![rw isKindOfClass:NSNumber.class] || ![rh isKindOfClass:NSNumber.class]) continue;
+        NSRect rect = NSMakeRect(rx.doubleValue, ry.doubleValue, rw.doubleValue, rh.doubleValue);
+        if (!YMPointerRectValid(rect)) continue;
+        NSNumber *displayID = item[@"displayID"];
+        if (displayID && [ownedSet containsObject:displayID]) {
+            [ownedVirtual addObject:[NSValue valueWithRect:rect]];
+        } else if (![item[@"isVirtual"] boolValue]) {
+            [physical addObject:[NSValue valueWithRect:rect]];
+            if (!hasMain || [item[@"isMain"] boolValue]) {
+                mainRect = rect;
+                hasMain = YES;
+            }
+        }
+    }
+
+    self.physicalRects = physical;
+    self.mainPhysicalRect = mainRect;
+    self.ownedVirtualRects = ownedVirtual;
+
+    BOOL active = self.started && self.pointerGuardEnabled && physical.count > 0 && ownedVirtual.count > 0;
+    if (!active) {
+        [self teardownPointerGuardMonitors];
+        return;
+    }
+
+    if (!self.hasLastPhysicalCursor || !YMPointerPointInRects(self.lastPhysicalCursor, physical)) {
+        CGEventRef probe = CGEventCreate(NULL);
+        if (probe) {
+            CGPoint p = CGEventGetLocation(probe);
+            CFRelease(probe);
+            NSPoint current = NSMakePoint(p.x, p.y);
+            if (YMPointerPointInRects(current, physical)) {
+                self.lastPhysicalCursor = current;
+                self.hasLastPhysicalCursor = YES;
+            }
+        }
+    }
+
+    // Only attempt CGEventTap when Accessibility is already granted, so yomado
+    // never triggers an unsolicited macOS permission dialog.
+    if (accessibilityTrusted) [self installPointerEventTapIfPossible];
+    else [self teardownPointerEventTap];
+    [self installFallbackPointerMonitorsIfNeeded];
+
+    if (!self.pointerGuardTimer) {
+        self.pointerGuardTimer = [NSTimer scheduledTimerWithTimeInterval:0.20
+                                                                  target:self
+                                                                selector:@selector(pointerGuardTick:)
+                                                                userInfo:nil
+                                                                 repeats:YES];
+    }
+    [self returnStrandedVirtualCursorIfIdle];
+}
+
+- (CGEventRef)handlePointerCGEvent:(CGEventRef)event type:(CGEventType)type fromTap:(BOOL)fromTap {
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (_pointerEventTap) CGEventTapEnable(_pointerEventTap, true);
+        return event;
+    }
+    if (!event) return event;
+    int64_t sourcePID = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
+    if (sourcePID == getpid()) return event;
+
+    CGPoint cgLoc = CGEventGetLocation(event);
+    NSPoint location = NSMakePoint(cgLoc.x, cgLoc.y);
+    BOOL isHardware = (sourcePID == 0);
+
+    if (YMPointerPointInRects(location, self.physicalRects)) {
+        if (isHardware) {
+            self.lastPhysicalCursor = location;
+            self.hasLastPhysicalCursor = YES;
+        }
+        return event;
+    }
+
+    if (!self.pointerGuardEnabled || self.activeLeaseID != nil) return event;
+    if (!YMPointerPointInRects(location, self.ownedVirtualRects)) return event;
+
+    if (isHardware) {
+        NSPoint destination = NSZeroPoint;
+        if (YMPointerGuardResolveLocation(location, self.hasLastPhysicalCursor, self.lastPhysicalCursor,
+                                          self.physicalRects, self.mainPhysicalRect,
+                                          self.ownedVirtualRects, YES, &destination)) {
+            if (fromTap) CGEventSetLocation(event, CGPointMake(destination.x, destination.y));
+            [self warpCursorWithoutSuppression:destination];
+            self.lastPhysicalCursor = destination;
+            self.hasLastPhysicalCursor = YES;
+        }
+        return event;
+    }
+
+    // Synthetic event from an agent tool on an owned virtual display: let the
+    // click/drag complete there, then return the cursor to the physical screen.
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    self.lastSyntheticVirtualTime = now;
+    if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown) {
+        self.syntheticButtonDown = YES;
+        self.syntheticButtonDownSince = now;
+    } else if (type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp || type == kCGEventOtherMouseUp) {
+        self.syntheticButtonDown = NO;
+        __weak YMInputLeaseCenter *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf returnStrandedVirtualCursorIfIdle];
+        });
+    }
+    return event;
+}
+
+- (void)pointerGuardTick:(NSTimer *)timer {
+    (void)timer;
+    [self returnStrandedVirtualCursorIfIdle];
+}
+
+- (void)returnStrandedVirtualCursorIfIdle {
+    if (!self.started || !self.pointerGuardEnabled || self.activeLeaseID != nil) return;
+    if (!self.physicalRects.count || !self.ownedVirtualRects.count) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.syntheticButtonDown && (now - self.syntheticButtonDownSince) < 3.0) return;
+    self.syntheticButtonDown = NO;
+    if (NSEvent.pressedMouseButtons != 0) return;
+    if ((now - self.lastSyntheticVirtualTime) < 0.11) return;
+
+    CGEventRef probe = CGEventCreate(NULL);
+    if (!probe) return;
+    CGPoint cgLive = CGEventGetLocation(probe);
+    CFRelease(probe);
+    NSPoint live = NSMakePoint(cgLive.x, cgLive.y);
+
+    if (YMPointerPointInRects(live, self.physicalRects)) {
+        self.lastPhysicalCursor = live;
+        self.hasLastPhysicalCursor = YES;
+        return;
+    }
+
+    NSPoint destination = NSZeroPoint;
+    if (YMPointerGuardResolveLocation(live, self.hasLastPhysicalCursor, self.lastPhysicalCursor,
+                                      self.physicalRects, self.mainPhysicalRect,
+                                      self.ownedVirtualRects, NO, &destination)) {
+        [self warpCursorWithoutSuppression:destination];
+    }
 }
 
 @end

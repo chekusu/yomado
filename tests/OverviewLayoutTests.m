@@ -35,7 +35,7 @@ static ADController *Panel(NSArray<NSDictionary *> *snapshot, NSScrollerStyle st
     controller.previewState = @"running";
     controller.previewSnapshot = snapshot;
     [controller buildWindow];
-    if (!NSEqualSizes(controller.window.contentMinSize, NSMakeSize(760, 520))) {
+    if (!NSEqualSizes(controller.window.contentMinSize, NSMakeSize(480, 360))) {
         fprintf(stderr, "FAIL: profile-management panel minimum content size changed\n");
         exit(1);
     }
@@ -145,15 +145,53 @@ int main(void) {
             }
 
             for (NSString *name in [tight.allKeys sortedArrayUsingSelector:@selector(compare:)])
-                for (NSNumber *statusRow in @[@NO, @YES]) {
-                    ADController *controller = Panel(tight[name], style.integerValue, statusRow.boolValue);
-                    Settle(controller, NSMakeSize(760, 520));
-                    NSString *scenario = [NSString stringWithFormat:@"%@ %@ minimum%@", name, styleName, statusRow.boolValue ? @" status" : @""];
-                    CheckWindowKept(scenario, controller, NSMakeSize(760, 520));
-                    scenarios++;
-                    printf("PASS %s: window keeps its size\n", scenario.UTF8String);
-                    [controller.window close];
-                }
+                for (NSNumber *statusRow in @[@NO, @YES])
+                    for (NSValue *compactSize in @[[NSValue valueWithSize:NSMakeSize(760, 520)],
+                                                   [NSValue valueWithSize:NSMakeSize(480, 360)]]) {
+                        ADController *controller = Panel(tight[name], style.integerValue, statusRow.boolValue);
+                        Settle(controller, compactSize.sizeValue);
+                        NSString *scenario = [NSString stringWithFormat:@"%@ %@ %@%@", name, styleName,
+                                              NSStringFromSize(compactSize.sizeValue), statusRow.boolValue ? @" status" : @""];
+                        CheckWindowKept(scenario, controller, compactSize.sizeValue);
+                        scenarios++;
+                        printf("PASS %s: window keeps its size\n", scenario.UTF8String);
+                        [controller.window close];
+                    }
+
+            // Many running virtual displays must scroll horizontally rather than
+            // blocking interactive user drag resizing down to contentMinSize.
+            NSArray<NSDictionary *> *sixDisplays = @[
+                Display(1, 0, 1920, 1080, NO),
+                Display(2, 1920, 1920, 1080, YES),
+                Display(3, 3840, 1920, 1080, YES),
+                Display(4, 5760, 1920, 1080, YES),
+                Display(5, 7680, 1920, 1080, YES),
+                Display(6, 9600, 1920, 1080, YES)
+            ];
+            ADController *manyController = Panel(sixDisplays, style.integerValue, YES);
+            NSView *cv = manyController.window.contentView;
+            BOOL oldMask = cv.translatesAutoresizingMaskIntoConstraints;
+            cv.translatesAutoresizingMaskIntoConstraints = NO;
+            NSLayoutConstraint *dragW = [cv.widthAnchor constraintEqualToConstant:480];
+            NSLayoutConstraint *dragH = [cv.heightAnchor constraintEqualToConstant:360];
+            dragW.priority = NSLayoutPriorityWindowSizeStayPut;
+            dragH.priority = NSLayoutPriorityWindowSizeStayPut;
+            dragW.active = YES;
+            dragH.active = YES;
+            [cv layoutSubtreeIfNeeded];
+            NSSize dragged = cv.bounds.size;
+            dragW.active = NO;
+            dragH.active = NO;
+            cv.translatesAutoresizingMaskIntoConstraints = oldMask;
+            if (fabs(dragged.width - 480) > 0.5 || fabs(dragged.height - 360) > 0.5) {
+                fprintf(stderr, "FAIL six displays drag resize %s: got %s, expected {480, 360}\n",
+                        styleName.UTF8String, NSStringFromSize(dragged).UTF8String);
+                exit(1);
+            }
+            scenarios++;
+            printf("PASS six displays drag resize %s: shrinks to {480, 360} with scrollable board\n",
+                   styleName.UTF8String);
+            [manyController.window close];
 
             // Closing a virtual display rebuilds the cards while the board keeps its scroll state.
             ADController *controller = Panel(ThreeMixed(), style.integerValue, YES);

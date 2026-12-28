@@ -28,7 +28,7 @@ yomado 主要是为了支持 **Codex 或其他 Agent 通过视觉操作电脑**�
 
 > 用 $yomado 为这次 Blender 任务准备一块叫「Codex · Blender」的虚拟屏。只移入本任务的窗口，确认你能看到并操作它们，完成后恢复原位置。
 
-在 Codex 中，将仓库的 `skills/yomado` 文件夹安装到 `$CODEX_HOME/skills`（默认为 `~/.codex/skills`），下一轮对话即可使用；其他 Agent 可以通过自己的 skill 机制读取同一份 `SKILL.md`。需要先安装 yomado，并为 Agent 配备电脑操作工具；首次 macOS 系统授权由你完成。skill 使用现有应用界面，仍与当前桌面共用焦点和输入。
+点击控制面板顶部的「复制 Agent Skill」（或菜单栏中的「复制 Agent Skill 配置指令」），即可一键复制接入指令。`Yomado.app` 已将 `skills/yomado` 内置在 `Contents/Resources/skills/yomado` 中；把指令直接粘贴给 Codex、Claude Code 或其他本地 Agent，Agent 就能自动将 skill 安装到自己的 skills 目录（如 `~/.codex/skills/yomado` 或 `~/.claude/skills/yomado`）、开启 `--display` 命令并验证连接。首次 macOS 系统授权由你完成；skill 仍与当前桌面共用焦点和输入。
 
 ![yomado 使用示意：两台熄屏的实体显示器、保持运行的 Mac，以及右侧显示三维和服装设计窗口的虚拟桌面。](docs/images/yomado-usage-night-window.png)
 
@@ -111,7 +111,7 @@ dist/Yomado.zip
 
 1. 打开本地编译的 `Yomado.app`，面板会显示现有实体屏及其可见应用。
 2. 点击「＋ 新建屏幕」，填写名称并选择分辨率、HiDPI 后创建并启动。已保存但未启动的屏幕列在总览下方，可直接启动，或点击「编辑」保存下次启动的配置。用屏幕上的「…」为运行中的屏取 Agent 的名字。新虚拟屏追加在现有排列最右侧，实体显示器继续保持输出。
-3. **只把 Agent 所需的应用图标**拖到目标虚拟屏内部。图标代表该 App 在来源屏上的普通窗口，不会顺带搬走同一 App 位于其他屏幕上的窗口。也可以手动移动真实窗口；从 Finder 拖入已运行的 `.app`，则明确选择该 App 分布在各屏幕上的普通窗口。尚未打开的 App 请先打开。
+3. 点击虚拟屏上的「＋」可以直接在该屏幕打开应用而不打扰实体屏工作：若应用已打开（例如 Chrome），yomado 会在同一会话中新建窗口，并只把新窗口移入该虚拟屏（不支持新建第二窗口的单窗口应用会直接拒绝，保持你正在使用的窗口不动）；若应用尚未打开，yomado 会在后台启动该应用并把窗口放入虚拟屏。如果要移动已有窗口，可**只把 Agent 所需的应用图标**拖到目标虚拟屏内部：图标代表该 App 在来源屏上的普通窗口，不会顺带搬走同一 App 位于其他屏幕上的窗口；也可以手动移动真实窗口，或从 Finder 拖入已运行的 `.app` 以移入其分布在各屏幕上的普通窗口。
 4. 将应用图标拖回某块实体屏内部，或使用图标的返回操作。实体屏之间暂不通过图标移屏，需要直接拖动真实窗口。应用数量按检测到的可见窗口统计，不代表 GPU 渲染量或 Agent 工作进度。部分 App 不支持辅助功能窗口定位，软件会说明失败。
 5. 如果现有查看或 Agent 工具支持选择显示器，选中虚拟屏。开始工作前，验证目标应用的新截图，以及一次实际、可逆的输入操作。
 
@@ -127,7 +127,9 @@ Yomado 不修改密码、锁屏策略、屏保或登录设置；保持唤醒的�
 
 ## 共用鼠标键盘
 
-Agent 应优先使用后台输入：辅助功能动作，以及只发给目标 App 的事件。这样不会动你的光标、焦点和前台 App。三维视图、游戏等部分 App 只接受真实的鼠标键盘事件，这时 Agent 可以先向 yomado 申请：
+yomado 默认开启「把鼠标留在实体屏」（可在菜单栏随时开关）：你的鼠标或触控板移到主屏边缘时不会滑入看不见的虚拟屏；如果 Agent 工具在未申请租约的情况下短暂把系统光标挪到虚拟屏点击，点击结束后 yomado 也会自动把光标送回你在实体屏上的原位置。需要通过屏幕共享直接操作虚拟屏时，可在菜单栏取消勾选。
+
+Agent 仍应优先使用后台输入：辅助功能动作，以及只发给目标 App 的事件。这样不会动你的光标、焦点和前台 App。三维视图、游戏等部分 App 只接受真实的鼠标键盘事件且需要光标停留在虚拟屏上，这时 Agent 可以先向 yomado 申请（获准借用期间会暂停实体屏光标限制，归还后自动恢复）：
 
 ```sh
 ./dist/Yomado.app/Contents/MacOS/Yomado --input request --agent "Codex" --reason "旋转 Blender 视图" --seconds 120
@@ -146,10 +148,11 @@ yomado 自己不发送输入，也无法拦住 Agent 的工具。借用只是一
 ```sh
 ./dist/Yomado.app/Contents/MacOS/Yomado --display list
 ./dist/Yomado.app/Contents/MacOS/Yomado --display start --name "Claude" [--width 1920|2560] [--hidpi 1|0]
+./dist/Yomado.app/Contents/MacOS/Yomado --display open --name "Claude" --app "com.google.Chrome"
 ./dist/Yomado.app/Contents/MacOS/Yomado --display close --name "Claude"
 ```
 
-`start` 在虚拟屏不存在时新建，等拓扑核对完成后返回，回复里带显示器 ID 和桌面坐标。`close` 走和控制面板相同的窗口恢复流程，但不弹对话框：窗口回不去时保留虚拟屏，直接回复 `failed` 和原因。`list` 带 `inventory.ready`；窗口挪动后清单要过一会儿才稳定，关屏前请反复 `list` 直到 `ready` 为 true。把窗口挪进虚拟屏仍由 Agent 自己的工具完成。每条命令输出一行 JSON；退出码 0 表示 `ok`、`running` 或 `closed`，2 表示拒绝或失败，3 表示 yomado 没在运行。
+`start` 在虚拟屏不存在时新建，等拓扑核对完成后返回，回复里带显示器 ID 和桌面坐标。`open` 支持传入 Bundle ID、应用名称或 `.app` 路径：若应用已有打开的窗口，会在同一会话新建窗口并只把新窗口放到目标虚拟屏（不支持新建第二窗口的应用会拒绝操作，保留原有窗口不动）；若应用尚未打开，会在后台启动并把窗口放到目标虚拟屏。`close` 走和控制面板相同的窗口恢复流程（为虚拟屏新建的窗口会保留并移到实体主屏），但不弹对话框：窗口回不去时保留虚拟屏，直接回复 `failed` 和原因。`list` 带 `inventory.ready`；窗口挪动后清单要过一会儿才稳定，关屏前请反复 `list` 直到 `ready` 为 true。每条命令输出一行 JSON；退出码 0 表示 `ok`、`running` 或 `closed`，2 表示拒绝或失败，3 表示 yomado 没在运行。
 
 ## 版本与检查更新
 

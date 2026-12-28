@@ -50,11 +50,70 @@ static void GeometryFixtures(void) {
     Check([YMInputLeaseRemainingText(600) isEqualToString:@"10:00"], @"ten minutes formats as 10:00");
 }
 
+static void PointerGuardFixtures(void) {
+    NSRect leftLaptop = NSMakeRect(-1512, 211, 1512, 982);
+    NSRect mainMonitor = NSMakeRect(0, 0, 2048, 1152);
+    NSRect virtualScreen = NSMakeRect(2048, 0, 1920, 1080);
+    NSRect sidecarScreen = NSMakeRect(-1512, -900, 1366, 900);
+    NSArray<NSValue *> *physical = @[[NSValue valueWithRect:mainMonitor], [NSValue valueWithRect:leftLaptop]];
+    NSArray<NSValue *> *virtuals = @[[NSValue valueWithRect:virtualScreen]];
+
+    NSPoint dest = NSZeroPoint;
+    Check(!YMPointerGuardResolveLocation(NSMakePoint(900, 600), YES, NSMakePoint(900, 600),
+                                         physical, mainMonitor, virtuals, YES, &dest),
+          @"cursor on main physical screen is untouched");
+    Check(!YMPointerGuardResolveLocation(NSMakePoint(-800, 500), YES, NSMakePoint(900, 600),
+                                         physical, mainMonitor, virtuals, YES, &dest),
+          @"cursor on secondary physical screen is untouched");
+    Check(!YMPointerGuardResolveLocation(NSMakePoint(-500, -400), YES, NSMakePoint(900, 600),
+                                         [physical arrayByAddingObject:[NSValue valueWithRect:sidecarScreen]],
+                                         mainMonitor, virtuals, YES, &dest),
+          @"cursor on non-owned display is untouched");
+
+    // Human slides across right edge (x = 2048) onto virtual display: clamps to x = 2047 preserving y.
+    Check(YMPointerGuardResolveLocation(NSMakePoint(2062, 420), YES, NSMakePoint(2035, 415),
+                                        physical, mainMonitor, virtuals, YES, &dest) &&
+          dest.x == 2047 && dest.y == 420,
+          @"hardware edge crossing clamps to nearest physical pixel without losing vertical motion");
+    Check(YMPointerPointInRects(dest, physical) && !YMPointerPointInRects(dest, virtuals),
+          @"clamped point lies strictly inside physical bounds and outside virtual bounds");
+
+    // Agent warps cursor deep into virtual screen (2600, 400): auto-return restores lastPhysical (900, 600).
+    Check(YMPointerGuardResolveLocation(NSMakePoint(2600, 400), YES, NSMakePoint(900, 600),
+                                        physical, mainMonitor, virtuals, NO, &dest) &&
+          dest.x == 900 && dest.y == 600,
+          @"post-click synthetic return restores user's saved physical cursor position");
+
+    // Even a small synthetic warp near the border returns to saved physical cursor, not the border.
+    Check(YMPointerGuardResolveLocation(NSMakePoint(2060, 400), YES, NSMakePoint(900, 600),
+                                        physical, mainMonitor, virtuals, NO, &dest) &&
+          dest.x == 900 && dest.y == 600,
+          @"synthetic warp near border still restores saved physical cursor");
+
+    // Human nudges mouse while cursor was stranded deep inside virtual screen -> snaps back to saved physical cursor.
+    Check(YMPointerGuardResolveLocation(NSMakePoint(2605, 402), YES, NSMakePoint(900, 600),
+                                        physical, mainMonitor, virtuals, YES, &dest) &&
+          dest.x == 900 && dest.y == 600,
+          @"hardware nudge from deep inside virtual display rescues back to saved physical cursor");
+
+    // Fallback when no prior physical position was recorded yet -> centers on main physical screen.
+    Check(YMPointerGuardResolveLocation(NSMakePoint(2600, 400), NO, NSZeroPoint,
+                                        physical, mainMonitor, virtuals, NO, &dest) &&
+          dest.x == 1024 && dest.y == 576,
+          @"missing prior cursor falls back to center of main physical display");
+
+    // Fail-safe when no physical screen is active (e.g. physical-off trial) -> no warp.
+    Check(!YMPointerGuardResolveLocation(NSMakePoint(2600, 400), YES, NSMakePoint(900, 600),
+                                         @[], NSZeroRect, virtuals, YES, &dest),
+          @"no active physical screen never warps");
+}
+
 int main(void) {
     @autoreleasepool {
         DurationFixtures();
         TextFixtures();
         GeometryFixtures();
+        PointerGuardFixtures();
         printf("Input lease policy: %lu checks, %lu failures\n", (unsigned long)checks, (unsigned long)failures);
         return failures == 0 ? 0 : 1;
     }

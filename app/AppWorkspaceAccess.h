@@ -20,6 +20,12 @@ NS_ASSUME_NONNULL_BEGIN
    expectedIdentity:(NSDictionary *)identity;
 - (BOOL)setSize:(CGSize)size element:(id)element
 expectedIdentity:(NSDictionary *)identity;
+@optional
+- (nullable NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleID;
+- (void)launchApplicationAtURL:(NSURL *)applicationURL
+                    completion:(void (^)(NSRunningApplication * _Nullable application,
+                                         NSError * _Nullable error))completion;
+- (BOOL)triggerNewWindowForApplication:(NSRunningApplication *)application;
 @end
 
 @interface YMSystemWorkspaceWindowAccess : NSObject <YMWorkspaceWindowAccess>

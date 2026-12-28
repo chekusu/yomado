@@ -389,6 +389,86 @@ int main(void) {
             @{@"appName": @"文本编辑", @"count": @1}]) isEqualToString:@"「Marvelous Designer」1 个窗口、「文本编辑」3 个窗口"], @"unmovable windows are merged per app in first-seen order");
         Check([YMWorkspaceUnmovableSummary(@[@{@"appName": @"Mail", @"count": @0}, @{@"count": @"2"}, (NSDictionary *)(id)@"bad"]) isEqualToString:@""], @"zero or malformed counts produce no prompt");
         Check([YMWorkspaceUnmovableSummary(@[@{@"appName": @"", @"count": @2}]) isEqualToString:@"「应用」2 个窗口"], @"missing app name uses a generic label");
+
+        // Menu selection for opening a new window in the running session.
+        NSArray *chromeMenu = @[
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Tab", @"cmdChar": @"T", @"cmdModifiers": @0},
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Window", @"cmdChar": @"N", @"cmdModifiers": @0},
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Incognito Window", @"cmdChar": @"N", @"cmdModifiers": @1}
+        ];
+        Check(YMWorkspaceSelectNewWindowMenuItem(chromeMenu) == 1,
+            @"Chrome menu picks New Window and skips New Tab and Incognito");
+
+        NSArray *chromeZHMenu = @[
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"新建标签页", @"cmdChar": @"T", @"cmdModifiers": @0},
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"打开新的无痕式窗口", @"cmdChar": @"N", @"cmdModifiers": @1},
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"新建窗口", @"cmdChar": @"N", @"cmdModifiers": @0}
+        ];
+        Check(YMWorkspaceSelectNewWindowMenuItem(chromeZHMenu) == 2,
+            @"Chinese Chrome menu picks 新建窗口 and skips无痕/标签页");
+
+        NSArray *vscodeMenu = @[
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Text File", @"cmdChar": @"N", @"cmdModifiers": @0},
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Window", @"cmdChar": @"N", @"cmdModifiers": @1}
+        ];
+        Check(YMWorkspaceSelectNewWindowMenuItem(vscodeMenu) == 1,
+            @"VS Code menu picks New Window (Shift+Cmd+N) instead of New Text File (Cmd+N)");
+
+        NSArray *blenderMenu = @[
+            @{@"enabled": @YES, @"hasSubmenu": @YES, @"title": @"New", @"cmdChar": @"N", @"cmdModifiers": @0},
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Window", @"cmdChar": @"", @"cmdModifiers": @0}
+        ];
+        Check(YMWorkspaceSelectNewWindowMenuItem(blenderMenu) == 1,
+            @"Blender menu picks Window > New Window instead of File > New");
+
+        NSArray *terminalMenu = @[
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Window with Profile - Pro", @"parentTitle": @"New Window", @"cmdChar": @"", @"cmdModifiers": @0},
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Window with Profile - Basic", @"parentTitle": @"New Window", @"cmdChar": @"N", @"cmdModifiers": @0}
+        ];
+        Check(YMWorkspaceSelectNewWindowMenuItem(terminalMenu) == 1,
+            @"Terminal New Window submenu prefers the Cmd+N default profile item");
+
+        NSArray *mailAndFinder = @[
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Message", @"cmdChar": @"N", @"cmdModifiers": @0},
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Viewer Window", @"cmdChar": @"N", @"cmdModifiers": @2}
+        ];
+        Check(YMWorkspaceSelectNewWindowMenuItem(mailAndFinder) == 1,
+            @"Mail menu picks New Viewer Window rather than New Message");
+        Check(YMWorkspaceSelectNewWindowMenuItem(@[
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"新建访达窗口", @"cmdChar": @"N", @"cmdModifiers": @0}
+        ]) == 0, @"Finder localized New Finder Window matches");
+
+        Check(YMWorkspaceSelectNewWindowMenuItem(@[
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New", @"cmdChar": @"N", @"cmdModifiers": @0}
+        ]) == 0, @"Document app leaf New (Cmd+N, no ellipsis) matches");
+        Check(YMWorkspaceSelectNewWindowMenuItem(@[
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New…", @"cmdChar": @"N", @"cmdModifiers": @0}
+        ]) == NSNotFound, @"New… with ellipsis (modal dialog) is rejected");
+        Check(YMWorkspaceSelectNewWindowMenuItem(@[
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Note", @"cmdChar": @"N", @"cmdModifiers": @0},
+            @{@"enabled": @YES, @"hasSubmenu": @NO, @"title": @"New Tab", @"identifier": @"newWindowForTab:", @"cmdChar": @"T", @"cmdModifiers": @0},
+            @{@"enabled": @NO, @"hasSubmenu": @NO, @"title": @"New Window", @"cmdChar": @"N", @"cmdModifiers": @0}
+        ]) == NSNotFound, @"Single-window Notes, AppKit tab selector, and disabled New Window all refuse");
+
+        // Post-baseline new-window snapshot readiness.
+        Check(!YMWorkspaceNewWindowSnapshotReady(YMWorkspaceNormalizeWindowSnapshot(@[cg], @[], YES, displays)),
+            @"half-created unmatched CG window keeps polling");
+        NSDictionary *dialogOnlyAX = @{@"identity": identity, @"frame": Frame(830, 719, 230, 408),
+            @"ordinary": @NO, @"minimized": @NO, @"readable": @YES, @"positionSettable": @YES, @"element": @"dlg"};
+        Check(!YMWorkspaceNewWindowSnapshotReady(YMWorkspaceNormalizeWindowSnapshot(@[cg], @[dialogOnlyAX], YES, displays)),
+            @"dialog-only new window snapshot never qualifies as an ordinary window");
+        NSDictionary *readyOrdinaryAX = @{@"identity": identity, @"frame": Frame(830, 719, 230, 408),
+            @"ordinary": @YES, @"minimized": @NO, @"readable": @YES, @"positionSettable": @YES, @"element": @"win"};
+        NSDictionary *paletteIdentity = @{@"pid": @42, @"windowID": @1491, @"startSeconds": @1000,
+            @"startMicroseconds": @7, @"bundleID": @"test.calculator"};
+        NSDictionary *paletteCG = @{@"pid": @42, @"windowID": @1491,
+            @"frame": Frame(100, 100, 180, 220), @"layer": @0, @"onScreen": @YES, @"alpha": @1};
+        NSDictionary *paletteAX = @{@"identity": paletteIdentity, @"frame": Frame(100, 100, 180, 220),
+            @"ordinary": @NO, @"minimized": @NO, @"readable": @YES, @"positionSettable": @NO, @"element": @"pal"};
+        Check(YMWorkspaceNewWindowSnapshotReady(YMWorkspaceNormalizeWindowSnapshot(
+            @[cg, paletteCG], @[readyOrdinaryAX, paletteAX], YES, displays)),
+            @"classified auxiliary palette does not block placing a ready new ordinary window");
+
         if (failures) { fprintf(stderr, "%lu of %lu checks failed.\n", (unsigned long)failures, (unsigned long)checks); return 1; }
         printf("Passed %lu App workspace policy checks; no displays, applications or GUI were accessed.\n", (unsigned long)checks);
         return 0;

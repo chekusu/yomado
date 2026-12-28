@@ -9,7 +9,11 @@ NS_ASSUME_NONNULL_BEGIN
 // an agent's tool from posting; the agent checks the lease before each batch.
 @interface YMInputLeaseCenter : NSObject
 @property(nonatomic, readonly, nullable) NSString *activeLeaseID;
+@property(nonatomic) BOOL pointerGuardEnabled;
 - (void)start;
+- (void)updatePointerGuardWithDisplaySnapshot:(NSArray<NSDictionary *> *)snapshot
+                       ownedVirtualDisplayIDs:(NSArray<NSNumber *> *)ownedIDs
+                         accessibilityTrusted:(BOOL)accessibilityTrusted;
 - (void)endActiveLeaseWithReason:(NSString *)reason;
 - (void)stop;
 @end

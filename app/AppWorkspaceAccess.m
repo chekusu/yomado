@@ -334,4 +334,116 @@ expectedIdentity:(NSDictionary *)identity {
     return ok;
 }
 
+- (nullable NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)bundleID {
+    if (!bundleID.length) return nil;
+    return [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:bundleID];
+}
+
+- (void)launchApplicationAtURL:(NSURL *)applicationURL
+                    completion:(void (^)(NSRunningApplication * _Nullable, NSError * _Nullable))completion {
+    if (!applicationURL.isFileURL) {
+        NSError *err = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError userInfo:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(nil, err); });
+        return;
+    }
+    NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
+    configuration.activates = NO;
+    configuration.addsToRecentItems = NO;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:applicationURL
+                                        configuration:configuration
+                                    completionHandler:^(NSRunningApplication *app, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (app && !app.terminated && app.hidden) [app unhide];
+            if (completion) completion(app, error);
+        });
+    }];
+}
+
+- (id)copyMenuAttribute:(CFStringRef)attribute element:(id)element {
+    AXUIElementRef ref = [self axElement:element];
+    if (!ref) return nil;
+    AXUIElementSetMessagingTimeout(ref, 0.25);
+    CFTypeRef value = NULL;
+    if (AXUIElementCopyAttributeValue(ref, attribute, &value) != kAXErrorSuccess) return nil;
+    return CFBridgingRelease(value);
+}
+
+- (void)appendMenuCandidatesFromMenu:(id)menu
+                         parentTitle:(NSString *)parentTitle
+                            allowSub:(BOOL)allowSub
+                         descriptors:(NSMutableArray<NSDictionary *> *)descriptors
+                            elements:(NSMutableArray *)elements {
+    NSArray *items = [self copyMenuAttribute:kAXChildrenAttribute element:menu];
+    if (![items isKindOfClass:NSArray.class]) return;
+    NSUInteger limit = MIN(items.count, allowSub ? (NSUInteger)24 : (NSUInteger)16);
+    for (NSUInteger i = 0; i < limit; i++) {
+        id item = items[i];
+        NSString *role = [self copyMenuAttribute:kAXRoleAttribute element:item];
+        if (![role isKindOfClass:NSString.class] ||
+            ![role isEqualToString:(__bridge NSString *)kAXMenuItemRole]) continue;
+        NSString *title = [self copyMenuAttribute:kAXTitleAttribute element:item];
+        if (![title isKindOfClass:NSString.class] || !title.length) continue;
+        NSNumber *enabledVal = [self copyMenuAttribute:kAXEnabledAttribute element:item];
+        BOOL enabled = [enabledVal isKindOfClass:NSNumber.class] && enabledVal.boolValue;
+        NSArray *subChildren = [self copyMenuAttribute:kAXChildrenAttribute element:item];
+        BOOL hasSubmenu = [subChildren isKindOfClass:NSArray.class] && subChildren.count > 0;
+        if (hasSubmenu) {
+            if (allowSub && enabled && YMWorkspaceIsNewWindowMenuTitle(title)) {
+                [self appendMenuCandidatesFromMenu:subChildren.firstObject
+                                       parentTitle:title
+                                          allowSub:NO
+                                       descriptors:descriptors
+                                          elements:elements];
+            }
+            continue;
+        }
+        NSString *identifier = [self copyMenuAttribute:kAXIdentifierAttribute element:item];
+        NSString *cmdChar = [self copyMenuAttribute:kAXMenuItemCmdCharAttribute element:item];
+        NSNumber *cmdModifiers = [self copyMenuAttribute:kAXMenuItemCmdModifiersAttribute element:item];
+        [descriptors addObject:@{
+            @"enabled": @(enabled),
+            @"hasSubmenu": @NO,
+            @"title": title,
+            @"parentTitle": parentTitle ?: @"",
+            @"identifier": [identifier isKindOfClass:NSString.class] ? identifier : @"",
+            @"cmdChar": [cmdChar isKindOfClass:NSString.class] ? cmdChar : @"",
+            @"cmdModifiers": [cmdModifiers isKindOfClass:NSNumber.class] ? cmdModifiers : @0
+        }];
+        [elements addObject:item];
+    }
+}
+
+- (BOOL)triggerNewWindowForApplication:(NSRunningApplication *)application {
+    if (!application || application.terminated) return NO;
+    @autoreleasepool {
+        AXUIElementRef appRef = AXUIElementCreateApplication(application.processIdentifier);
+        if (!appRef) return NO;
+        id appElement = CFBridgingRelease(appRef);
+        id menuBar = [self copyMenuAttribute:kAXMenuBarAttribute element:appElement];
+        NSArray *barItems = [self copyMenuAttribute:kAXChildrenAttribute element:menuBar];
+        if (![barItems isKindOfClass:NSArray.class] || !barItems.count) return NO;
+        NSMutableArray<NSDictionary *> *descriptors = [NSMutableArray array];
+        NSMutableArray *elements = [NSMutableArray array];
+        NSUInteger start = barItems.count > 2 ? 2 : 0;
+        NSUInteger end = MIN(barItems.count, (NSUInteger)16);
+        for (NSUInteger i = start; i < end; i++) {
+            NSArray *menus = [self copyMenuAttribute:kAXChildrenAttribute element:barItems[i]];
+            if (![menus isKindOfClass:NSArray.class] || !menus.count) continue;
+            [self appendMenuCandidatesFromMenu:menus.firstObject
+                                   parentTitle:@""
+                                      allowSub:YES
+                                   descriptors:descriptors
+                                      elements:elements];
+        }
+        NSUInteger chosen = YMWorkspaceSelectNewWindowMenuItem(descriptors);
+        if (chosen == NSNotFound || chosen >= elements.count) return NO;
+        if ([application respondsToSelector:@selector(isHidden)] && application.hidden)
+            [application unhide];
+        AXUIElementRef target = [self axElement:elements[chosen]];
+        if (!target) return NO;
+        AXUIElementSetMessagingTimeout(target, 0.5);
+        return AXUIElementPerformAction(target, kAXPressAction) == kAXErrorSuccess;
+    }
+}
+
 @end

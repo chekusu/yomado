@@ -137,7 +137,7 @@ static NSString *JSONText(id object) { return JSONTextWithIdentifiers(object, NO
 @implementation YMManagedDisplay
 @end
 
-@interface ADController : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate>
+@interface ADController : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSOpenSavePanelDelegate>
 @property NSWindow *window;
 @property NSStatusItem *statusItem;
 @property YMAutomaticUpdater *automaticUpdater;
@@ -173,6 +173,8 @@ static NSString *JSONText(id object) { return JSONTextWithIdentifiers(object, NO
 @property VDVirtualDisplay *virtualDisplay; // Selected target for the legacy guarded physical-output trial.
 @property NSMutableArray<YMManagedDisplay *> *displayProfiles;
 @property YMManagedDisplay *selectedProfile;
+@property NSButton *agentSkillButton;
+@property NSUInteger agentSkillFeedbackGeneration;
 @property NSButton *addDisplayButton;
 @property YMAppWorkspace *appWorkspace;
 @property YMInputLeaseCenter *inputLeases;
@@ -247,6 +249,13 @@ static NSString *JSONText(id object) { return JSONTextWithIdentifiers(object, NO
 - (void)updateSavedProfilesPresentation;
 - (void)restoreProfileEditorFocus;
 - (void)installPreviewProfilesForState:(NSString *)state;
+- (NSString *)agentSkillSetupPromptForBundlePath:(NSString *)bundlePath;
+- (NSString *)agentSkillSetupPrompt;
+- (void)writeAgentSkillPromptToPasteboard:(NSString *)prompt;
+- (void)copyAgentSkillSetup:(id)sender;
+- (BOOL)pointerGuardEnabled;
+- (void)setPointerGuardEnabled:(BOOL)enabled;
+- (void)togglePointerGuard:(id)sender;
 @end
 @interface ADController (YMDisplayCommands)
 - (void)startDisplayCommands;
@@ -282,6 +291,12 @@ static NSView *YMSpacer(void) {
     [spacer setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
     return spacer;
 }
+@interface YMFlippedClipView : NSClipView
+@end
+@implementation YMFlippedClipView
+- (BOOL)isFlipped { return YES; }
+@end
+
 @interface YMDocumentView : NSView
 @end
 @implementation YMDocumentView
@@ -610,6 +625,10 @@ static os_log_t YMQuitLog(void) {
     }
     if (!active.count) [menu addItem:[[NSMenuItem alloc] initWithTitle:@"尚无运行中的虚拟屏" action:nil keyEquivalent:@""]];
     [menu addItem:[self menuItem:@"添加或启动虚拟屏…" action:@selector(showWindow:) profile:nil]];
+    NSMenuItem *pointerGuard = [self menuItem:@"把鼠标留在实体屏" action:@selector(togglePointerGuard:) profile:nil];
+    pointerGuard.state = self.pointerGuardEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:pointerGuard];
+    [menu addItem:[self menuItem:@"复制 Agent Skill 配置指令" action:@selector(copyAgentSkillSetup:) profile:nil]];
     if (self.windowRecovery.needsRestoreBeforeRemovingVirtualDisplay)
         [menu addItem:[self menuItem:@"微信返回原显示器" action:@selector(wechatRestore:) profile:nil]];
     if (self.topologyRecoverySnapshot)
@@ -665,6 +684,85 @@ static os_log_t YMQuitLog(void) {
 - (void)openWebsite:(id)sender { (void)sender; [self openProductURL:@"https://yomado.app/"]; }
 - (void)openSource:(id)sender { (void)sender; [self openProductURL:@"https://github.com/chekusu/yomado"]; }
 - (void)openLicense:(id)sender { (void)sender; [self openProductURL:@"https://github.com/chekusu/yomado/blob/main/LICENSE"]; }
+static NSString *YMShellDoubleQuoted(NSString *value) {
+    NSString *escaped = [value ?: @"" stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+    escaped = [escaped stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+    escaped = [escaped stringByReplacingOccurrencesOfString:@"$" withString:@"\\$"];
+    escaped = [escaped stringByReplacingOccurrencesOfString:@"`" withString:@"\\`"];
+    return [NSString stringWithFormat:@"\"%@\"", escaped];
+}
+- (NSString *)agentSkillSetupPromptForBundlePath:(NSString *)rawBundlePath {
+    NSString *trimmed = [rawBundlePath isKindOfClass:NSString.class]
+        ? [rawBundlePath stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
+    NSString *bundlePath = ([trimmed.pathExtension.lowercaseString isEqualToString:@"app"] && trimmed.length)
+        ? trimmed : @"/Applications/Yomado.app";
+    NSString *skillDir = [bundlePath stringByAppendingPathComponent:@"Contents/Resources/skills/yomado"];
+    NSString *skillFile = [skillDir stringByAppendingPathComponent:@"SKILL.md"];
+    NSString *executable = [bundlePath stringByAppendingPathComponent:@"Contents/MacOS/Yomado"];
+    return [NSString stringWithFormat:
+        @"Set up the yomado virtual-display skill on this Mac:\n\n"
+        @"1. Read %@ and install %@ into your skills directory "
+        @"(for example ~/.codex/skills/yomado, ~/.claude/skills/yomado, or ~/.agents/skills/yomado).\n"
+        @"2. Enable yomado's local display CLI and verify that yomado responds:\n"
+        @"   defaults write dev.chekusu.yomado YMDisplayCommandsEnabled -bool true\n"
+        @"   %@ --display list\n"
+        @"3. When operating a desktop app on a virtual screen, follow SKILL.md: "
+        @"start or reuse a named virtual screen (\"--display start --name <Agent>\"), "
+        @"open a new same-session window or background app instance on that screen "
+        @"(\"--display open --name <Agent> --app <bundle-id-or-app>\") instead of moving my active windows, "
+        @"use pure background Accessibility actions (for example \"alma cu click <ref> --strategy=ax\") "
+        @"so my mouse stays on my main screen (or request \"--input request\" before borrowing real mouse/keyboard), "
+        @"and close your task screen when finished.",
+        YMShellDoubleQuoted(skillFile),
+        YMShellDoubleQuoted(skillDir),
+        YMShellDoubleQuoted(executable)];
+}
+- (NSString *)agentSkillSetupPrompt {
+    return [self agentSkillSetupPromptForBundlePath:NSBundle.mainBundle.bundlePath];
+}
+- (void)writeAgentSkillPromptToPasteboard:(NSString *)prompt {
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:prompt ?: @"" forType:NSPasteboardTypeString];
+}
+- (void)copyAgentSkillSetup:(id)sender {
+    (void)sender;
+    if (self.previewMode) return;
+    NSString *prompt = [self agentSkillSetupPrompt];
+    [self writeAgentSkillPromptToPasteboard:prompt];
+    self.statusLabel.stringValue = @"已复制 Agent Skill 配置指令";
+    self.detailLabel.stringValue = @"直接粘贴给 Codex、Claude Code 或其他 Agent，即可自动安装 yomado skill 并开启屏幕命令。";
+    if (!self.agentSkillButton) return;
+    NSUInteger generation = ++self.agentSkillFeedbackGeneration;
+    self.agentSkillButton.title = @"已复制 Skill";
+    self.agentSkillButton.image = [NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:nil];
+    __weak ADController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ADController *controller = weakSelf;
+        if (!controller || controller.agentSkillFeedbackGeneration != generation || !controller.agentSkillButton) return;
+        controller.agentSkillButton.title = @"复制 Agent Skill";
+        controller.agentSkillButton.image = [NSImage imageWithSystemSymbolName:@"doc.on.doc" accessibilityDescription:nil];
+    });
+}
+static NSString *const YMPointerGuardDisabledKey = @"YMPointerGuardDisabled";
+- (BOOL)pointerGuardEnabled {
+    BOOL disabled = self.displayProfilesPreferenceStore
+        ? [self.displayProfilesPreferenceStore[YMPointerGuardDisabledKey] boolValue]
+        : [NSUserDefaults.standardUserDefaults boolForKey:YMPointerGuardDisabledKey];
+    return !disabled;
+}
+- (void)setPointerGuardEnabled:(BOOL)enabled {
+    if (self.previewMode) return;
+    if (self.displayProfilesPreferenceStore)
+        self.displayProfilesPreferenceStore[YMPointerGuardDisabledKey] = @(!enabled);
+    else
+        [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:YMPointerGuardDisabledKey];
+    [self updateInventory];
+}
+- (void)togglePointerGuard:(id)sender {
+    (void)sender;
+    if (self.previewMode) return;
+    [self setPointerGuardEnabled:!self.pointerGuardEnabled];
+}
 - (NSButton *)footerLink:(NSString *)title action:(SEL)action tooltip:(NSString *)tooltip {
     NSButton *button = [NSButton buttonWithTitle:title target:self action:action];
     button.bordered = NO;
@@ -1164,7 +1262,7 @@ static os_log_t YMQuitLog(void) {
     self.window.title = @"yomado";
     self.window.titlebarAppearsTransparent = YES;
     self.window.titleVisibility = NSWindowTitleHidden;
-    self.window.contentMinSize = NSMakeSize(760, 520);
+    self.window.contentMinSize = NSMakeSize(480, 360);
     self.window.delegate = self.previewMode ? nil : self;
     self.window.releasedWhenClosed = NO;
     if (!self.previewMode) [self.window center];
@@ -1176,7 +1274,7 @@ static os_log_t YMQuitLog(void) {
         [stack.topAnchor constraintEqualToAnchor:self.window.contentView.topAnchor constant:14],
         [stack.bottomAnchor constraintEqualToAnchor:self.window.contentView.bottomAnchor constant:-18]
     ]];
-    NSStackView *header = YMStack(NSUserInterfaceLayoutOrientationHorizontal, 10);
+    NSStackView *header = YMStack(NSUserInterfaceLayoutOrientationHorizontal, 6);
     NSImage *icon = YMBrandIcon();
     if (icon) {
         NSImageView *view = [NSImageView imageViewWithImage:icon];
@@ -1185,12 +1283,26 @@ static os_log_t YMQuitLog(void) {
         [header addArrangedSubview:view];
         if (!self.previewMode) NSApp.applicationIconImage = icon;
     }
-    [header addArrangedSubview:Label(@"yomado", 23, NSFontWeightSemibold)];
+    NSTextField *brandLabel = [NSTextField labelWithString:@"yomado"];
+    brandLabel.font = [NSFont systemFontOfSize:23 weight:NSFontWeightSemibold];
+    [brandLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultHigh
+                                         forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [header addArrangedSubview:brandLabel];
     NSStackView *introduction = YMStack(NSUserInterfaceLayoutOrientationVertical, 3);
-    [introduction addArrangedSubview:Label(@"夜窗", 14, NSFontWeightMedium)];
-    NSTextField *tagline = Label(@"为视觉 Agent 留一块工作屏。", 11, NSFontWeightRegular);
+    NSTextField *subtitle = [NSTextField labelWithString:@"夜窗"];
+    subtitle.font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
+    [subtitle setContentCompressionResistancePriority:NSLayoutPriorityDefaultHigh - 1
+                                       forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [introduction addArrangedSubview:subtitle]; YMFillWidth(subtitle, introduction);
+    NSTextField *tagline = [NSTextField labelWithString:@"为视觉 Agent 留一块工作屏。"];
+    tagline.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
     tagline.textColor = NSColor.secondaryLabelColor;
-    [introduction addArrangedSubview:tagline];
+    tagline.lineBreakMode = NSLineBreakByTruncatingTail;
+    [tagline setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                      forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [introduction addArrangedSubview:tagline]; YMFillWidth(tagline, introduction);
+    [introduction setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                           forOrientation:NSLayoutConstraintOrientationHorizontal];
     [header addArrangedSubview:introduction];
     [header addArrangedSubview:YMSpacer()];
     self.wechatPermissionButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"lock.open" accessibilityDescription:@"允许窗口控制"] target:self action:@selector(wechatPermission:)];
@@ -1203,6 +1315,14 @@ static os_log_t YMQuitLog(void) {
     self.wechatRestoreButton.toolTip = @"微信返回原显示器";
     self.wechatRestoreButton.hidden = YES;
     [header addArrangedSubview:self.wechatRestoreButton];
+    self.agentSkillButton = [NSButton buttonWithTitle:@"复制 Agent Skill"
+        image:[NSImage imageWithSystemSymbolName:@"doc.on.doc" accessibilityDescription:nil]
+        target:self action:@selector(copyAgentSkillSetup:)];
+    self.agentSkillButton.imagePosition = NSImageLeading;
+    self.agentSkillButton.bezelStyle = NSBezelStyleAccessoryBarAction;
+    self.agentSkillButton.toolTip = @"复制一键接入指令，粘贴给 Codex、Claude Code 等 Agent 即可自动安装 yomado skill";
+    [self.agentSkillButton setAccessibilityLabel:@"复制 Agent Skill 配置指令"];
+    [header addArrangedSubview:self.agentSkillButton];
     self.addDisplayButton = [NSButton buttonWithTitle:@"＋ 新建屏幕" target:self action:@selector(addDisplay:)];
     self.addDisplayButton.bezelStyle = NSBezelStyleAccessoryBarAction;
     self.addDisplayButton.toolTip = @"新建虚拟屏";
@@ -1211,13 +1331,19 @@ static os_log_t YMQuitLog(void) {
     [stack addArrangedSubview:header]; YMFillWidth(header, stack);
 
     NSStackView *overviewHeader = YMStack(NSUserInterfaceLayoutOrientationHorizontal, 10);
-    [overviewHeader addArrangedSubview:Label(@"屏幕总览", 13, NSFontWeightSemibold)];
+    NSTextField *overviewTitle = [NSTextField labelWithString:@"屏幕总览"];
+    overviewTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+    [overviewHeader addArrangedSubview:overviewTitle];
     self.statusPill = [[YMStatusPill alloc] initWithFrame:NSZeroRect];
     self.statusPill.translatesAutoresizingMaskIntoConstraints = NO;
     [overviewHeader addArrangedSubview:self.statusPill];
     [overviewHeader addArrangedSubview:YMSpacer()];
-    self.inventoryLabel = Label(@"", 11, NSFontWeightRegular);
+    self.inventoryLabel = [NSTextField labelWithString:@""];
+    self.inventoryLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
     self.inventoryLabel.textColor = NSColor.secondaryLabelColor;
+    self.inventoryLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.inventoryLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                                  forOrientation:NSLayoutConstraintOrientationHorizontal];
     [overviewHeader addArrangedSubview:self.inventoryLabel];
     [stack addArrangedSubview:overviewHeader]; YMFillWidth(overviewHeader, stack);
 
@@ -1227,6 +1353,10 @@ static os_log_t YMQuitLog(void) {
     [stack addArrangedSubview:self.profileActivityLabel]; YMFillWidth(self.profileActivityLabel, stack);
 
     NSScrollView *board = [[NSScrollView alloc] init];
+    YMFlippedClipView *boardClip = [[YMFlippedClipView alloc] initWithFrame:board.contentView.frame];
+    boardClip.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    boardClip.drawsBackground = NO;
+    board.contentView = boardClip;
     board.translatesAutoresizingMaskIntoConstraints = NO;
     board.drawsBackground = NO;
     board.hasHorizontalScroller = YES; board.hasVerticalScroller = YES;
@@ -1237,7 +1367,9 @@ static os_log_t YMQuitLog(void) {
     self.workspaceViews = [NSMutableDictionary dictionary];
     board.documentView = self.applicationCards;
     NSLayoutConstraint *preferredBoardWidth = [self.applicationCards.widthAnchor constraintEqualToAnchor:board.contentView.widthAnchor];
-    preferredBoardWidth.priority = NSLayoutPriorityDefaultHigh;
+    // Stay below WindowSizeStayPut so dragging the panel narrow lets the board
+    // scroll horizontally instead of locking the window to 140pt * cardCount.
+    preferredBoardWidth.priority = NSLayoutPriorityWindowSizeStayPut - 1;
     preferredBoardWidth.active = YES;
     NSLayoutConstraint *boardMinHeight = [board.heightAnchor constraintGreaterThanOrEqualToConstant:210];
     // Saved profiles and update status must not raise the declared window minimum.
@@ -1255,10 +1387,16 @@ static os_log_t YMQuitLog(void) {
     [board setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationVertical];
     [self.applicationCards setHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationVertical];
     [board setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                    forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [board setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
                                     forOrientation:NSLayoutConstraintOrientationVertical];
 
-    NSTextField *inputHint = Label(@"实体屏与虚拟屏仍共用键鼠与焦点；不会隔离 Agent 输入，也不会关闭实体显示器。", 11, NSFontWeightRegular);
+    NSTextField *inputHint = [NSTextField labelWithString:@"鼠标默认留在实体屏；可在菜单栏切换「把鼠标留在实体屏」。"];
+    inputHint.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
     inputHint.textColor = NSColor.secondaryLabelColor;
+    inputHint.lineBreakMode = NSLineBreakByTruncatingTail;
+    [inputHint setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                        forOrientation:NSLayoutConstraintOrientationHorizontal];
     [stack addArrangedSubview:inputHint]; YMFillWidth(inputHint, stack);
 
     self.savedProfilesView = [[YMSavedDisplayProfilesView alloc] initWithFrame:NSZeroRect];
@@ -1443,14 +1581,227 @@ static os_log_t YMQuitLog(void) {
     NSDictionary *choice = item.representedObject;
     [self dropApplication:choice[@"payload"] targetDisplayID:[choice[@"targetID"] unsignedIntValue]];
 }
+- (NSURL *)validatedApplicationBundleURL:(NSURL *)candidate {
+    if (![candidate isKindOfClass:NSURL.class] || !candidate.isFileURL) return nil;
+    NSURL *canonical = candidate.URLByResolvingSymlinksInPath.URLByStandardizingPath;
+    if (![canonical.pathExtension.lowercaseString isEqualToString:@"app"]) return nil;
+    BOOL directory = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:canonical.path isDirectory:&directory] || !directory)
+        return nil;
+    NSBundle *bundle = [NSBundle bundleWithURL:canonical];
+    return bundle.bundleIdentifier.length ? canonical : nil;
+}
+- (NSURL *)resolveApplicationURLForSpec:(NSString *)rawSpec {
+    if (![rawSpec isKindOfClass:NSString.class]) return nil;
+    NSString *spec = [rawSpec stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!spec.length || spec.length > 1024) return nil;
+    if ([spec hasPrefix:@"/"] || [spec hasPrefix:@"~"]) {
+        NSString *expanded = spec.stringByExpandingTildeInPath;
+        return [self validatedApplicationBundleURL:[NSURL fileURLWithPath:expanded]];
+    }
+    NSURL *byAccess = [self validatedApplicationBundleURL:
+        [self.appWorkspace URLForApplicationWithBundleIdentifier:spec]];
+    if (byAccess) return byAccess;
+    if (!self.displayProfilesPreferenceStore) {
+        NSURL *byWorkspace = [self validatedApplicationBundleURL:
+            [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:spec]];
+        if (byWorkspace) return byWorkspace;
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+            if (app.terminated || !app.bundleURL) continue;
+            if ((app.bundleIdentifier && [app.bundleIdentifier caseInsensitiveCompare:spec] == NSOrderedSame) ||
+                (app.localizedName && [app.localizedName caseInsensitiveCompare:spec] == NSOrderedSame)) {
+                NSURL *valid = [self validatedApplicationBundleURL:app.bundleURL];
+                if (valid) return valid;
+            }
+        }
+    }
+    if (![spec containsString:@"/"] && ![spec containsString:@".."]) {
+        NSString *base = [spec.pathExtension.lowercaseString isEqualToString:@"app"]
+            ? spec.stringByDeletingPathExtension : spec;
+        if (base.length) {
+            NSArray<NSString *> *dirs = @[
+                @"/Applications",
+                @"/System/Applications",
+                @"/System/Applications/Utilities",
+                [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]
+            ];
+            for (NSString *dir in dirs) {
+                NSString *candidate = [dir stringByAppendingPathComponent:
+                    [base stringByAppendingPathExtension:@"app"]];
+                NSURL *valid = [self validatedApplicationBundleURL:[NSURL fileURLWithPath:candidate]];
+                if (valid) return valid;
+            }
+        }
+    }
+    return nil;
+}
+- (void)openApplicationAtURL:(NSURL *)URL
+             targetDisplayID:(CGDirectDisplayID)targetID
+                    headless:(BOOL)headless
+                  completion:(void (^)(BOOL succeeded, YMWorkspaceOpenMode mode,
+                                       NSUInteger placedWindows, NSString *bundleID,
+                                       NSString *appName, NSError *error))completion {
+    if (self.previewMode || self.updateWorkspaceBusy || self.armed || self.preparing ||
+        self.restoring || self.displayOperationInProgress || self.appOperationInProgress) {
+        NSError *busyError = [NSError errorWithDomain:YMAppWorkspaceErrorDomain code:1
+            userInfo:@{NSLocalizedDescriptionKey: @"另一个屏幕或窗口操作正在进行，请稍后重试。"}];
+        if (completion) completion(NO, YMWorkspaceOpenModeNone, 0, nil, nil, busyError);
+        return;
+    }
+    YMManagedDisplay *destinationProfile = [self profileForDisplayID:targetID];
+    if (!destinationProfile || ![self canMoveIntoProfile:destinationProfile]) {
+        NSString *msg = @"这个虚拟屏的扩展模式或显示配置尚未通过检查，未打开任何窗口。请先启动或恢复虚拟屏。";
+        NSError *targetError = [NSError errorWithDomain:YMAppWorkspaceErrorDomain code:8
+            userInfo:@{NSLocalizedDescriptionKey: msg}];
+        BOOL priorHeadless = self.displayCommandHeadless;
+        if (headless) self.displayCommandHeadless = YES;
+        @try { [self reportApplicationError:targetError fallback:msg]; }
+        @finally { self.displayCommandHeadless = priorHeadless; }
+        if (completion) completion(NO, YMWorkspaceOpenModeNone, 0, nil, nil, targetError);
+        return;
+    }
+    NSURL *canonical = [self validatedApplicationBundleURL:URL];
+    NSBundle *bundle = canonical ? [NSBundle bundleWithURL:canonical] : nil;
+    NSString *bundleID = bundle.bundleIdentifier;
+    NSString *appName = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"]
+        ?: [bundle objectForInfoDictionaryKey:@"CFBundleName"]
+        ?: canonical.lastPathComponent.stringByDeletingPathExtension;
+    self.appOperationInProgress = YES;
+    [self updateInventory];
+    __weak ADController *weakSelf = self;
+    [self.appWorkspace openApplicationAtURL:URL
+                                onDisplayID:targetID
+                                 completion:^(BOOL succeeded, YMWorkspaceOpenMode mode,
+                                              NSUInteger placedWindowCount, NSError *error) {
+        ADController *controller = weakSelf;
+        if (!controller) return;
+        controller.appOperationInProgress = NO;
+        if (!succeeded) {
+            BOOL priorHeadless = controller.displayCommandHeadless;
+            if (headless) controller.displayCommandHeadless = YES;
+            @try {
+                [controller reportApplicationError:error
+                    fallback:@"未能在虚拟屏打开或新建应用窗口；原有窗口保持不变。"];
+            } @finally {
+                controller.displayCommandHeadless = priorHeadless;
+            }
+        } else {
+            controller.statusLabel.stringValue = mode == YMWorkspaceOpenModeNewWindow
+                ? @"已在工作屏新建应用窗口" : @"已在工作屏打开应用窗口";
+            controller.detailLabel.stringValue = mode == YMWorkspaceOpenModeNewWindow
+                ? @"原有屏幕上的窗口保持不动，仅把新建窗口放入目标虚拟屏。"
+                : @"应用已在后台启动并移入目标虚拟屏。";
+        }
+        [controller updateInventory];
+        if (completion) completion(succeeded, mode, placedWindowCount, bundleID, appName, error);
+    }];
+}
+- (void)openApplicationMenuItem:(NSMenuItem *)item {
+    NSDictionary *choice = [item.representedObject isKindOfClass:NSDictionary.class] ? item.representedObject : nil;
+    NSURL *URL = [choice[@"applicationURL"] isKindOfClass:NSURL.class] ? choice[@"applicationURL"] : nil;
+    CGDirectDisplayID targetID = [choice[@"targetID"] unsignedIntValue];
+    if (!URL || !targetID) return;
+    [self openApplicationAtURL:URL targetDisplayID:targetID headless:NO completion:nil];
+}
+- (BOOL)panel:(id)sender shouldEnableURL:(NSURL *)url {
+    (void)sender;
+    if (!url.isFileURL) return NO;
+    if ([url.pathExtension.lowercaseString isEqualToString:@"app"]) return YES;
+    BOOL directory = NO;
+    return [NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&directory] && directory;
+}
+- (void)chooseApplicationBundleToOpen:(NSMenuItem *)item {
+    CGDirectDisplayID targetID = [item.representedObject respondsToSelector:@selector(unsignedIntValue)]
+        ? [item.representedObject unsignedIntValue] : 0;
+    if (self.previewMode || !targetID || ![self profileForDisplayID:targetID] ||
+        self.appOperationInProgress || self.displayOperationInProgress || self.window.attachedSheet) return;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.title = @"选择要在此虚拟屏打开的应用";
+    panel.prompt = @"在此屏打开";
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = NO;
+    panel.treatsFilePackagesAsDirectories = NO;
+    panel.delegate = self;
+    NSURL *applicationsURL = [NSURL fileURLWithPath:@"/Applications" isDirectory:YES];
+    if ([NSFileManager.defaultManager fileExistsAtPath:applicationsURL.path])
+        panel.directoryURL = applicationsURL;
+    __weak ADController *weakSelf = self;
+    void (^handleResponse)(NSModalResponse) = ^(NSModalResponse response) {
+        if (response != NSModalResponseOK || !panel.URL) return;
+        [weakSelf openApplicationAtURL:panel.URL targetDisplayID:targetID headless:NO completion:nil];
+    };
+    if (self.window.visible) [panel beginSheetModalForWindow:self.window completionHandler:handleResponse];
+    else [panel beginWithCompletionHandler:handleResponse];
+}
 - (void)chooseApplicationForDisplayID:(CGDirectDisplayID)displayID {
     if (self.previewMode || (displayID && ![self profileForDisplayID:displayID])) return;
     [self updateInventory];
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:displayID ? @"选择已打开的应用" : @"选择要移回的应用"];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:displayID ? @"向虚拟屏添加或打开应用" : @"选择要移回的应用"];
     NSMutableArray<NSNumber *> *sources = [NSMutableArray array];
     if (displayID) [sources addObject:@0];
     for (YMManagedDisplay *profile in [self activeProfiles])
         if (profile.display.displayID != displayID) [sources addObject:@(profile.display.displayID)];
+
+    if (displayID) {
+        [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"在此屏打开或新建窗口"]];
+        NSMenuItem *browse = [self menuItem:@"选择应用在此屏打开…"
+                                     action:@selector(chooseApplicationBundleToOpen:) profile:nil];
+        browse.representedObject = @(displayID);
+        browse.image = [NSImage imageWithSystemSymbolName:@"plus.rectangle.on.folder" accessibilityDescription:nil];
+        [menu addItem:browse];
+
+        NSMutableDictionary<NSString *, NSDictionary *> *openCandidates = [NSMutableDictionary dictionary];
+        NSMutableSet<NSString *> *bundlesWithWindows = [NSMutableSet set];
+        NSMutableArray<NSNumber *> *allScreens = [NSMutableArray arrayWithObject:@0];
+        for (YMManagedDisplay *profile in [self activeProfiles])
+            [allScreens addObject:@(profile.display.displayID)];
+        for (NSNumber *screenID in allScreens) {
+            for (NSDictionary *row in [self.appWorkspace rowsForDisplayID:screenID.unsignedIntValue]) {
+                NSString *bundleID = row[@"bundleIdentifier"];
+                NSURL *appURL = [row[@"appURL"] isKindOfClass:NSURL.class] ? row[@"appURL"] : nil;
+                if (!YMWorkspaceGenericMutationAllowed(bundleID) || !appURL) continue;
+                [bundlesWithWindows addObject:bundleID];
+                if (!openCandidates[bundleID]) {
+                    NSMutableDictionary *entry = [@{
+                        @"bundleIdentifier": bundleID,
+                        @"appName": row[@"appName"] ?: bundleID,
+                        @"appURL": appURL
+                    } mutableCopy];
+                    if (row[@"appIcon"]) entry[@"appIcon"] = row[@"appIcon"];
+                    openCandidates[bundleID] = entry;
+                }
+            }
+        }
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+            if (app.terminated || app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
+            NSString *bundleID = app.bundleIdentifier;
+            if (!YMWorkspaceGenericMutationAllowed(bundleID) || !app.bundleURL || openCandidates[bundleID]) continue;
+            NSMutableDictionary *entry = [@{
+                @"bundleIdentifier": bundleID,
+                @"appName": app.localizedName ?: bundleID,
+                @"appURL": app.bundleURL
+            } mutableCopy];
+            if (app.icon) entry[@"appIcon"] = app.icon;
+            openCandidates[bundleID] = entry;
+        }
+        NSArray *sortedCandidates = [openCandidates.allValues sortedArrayUsingComparator:
+            ^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                return [a[@"appName"] localizedCaseInsensitiveCompare:b[@"appName"]];
+            }];
+        for (NSDictionary *candidate in sortedCandidates) {
+            BOOL hasWindows = [bundlesWithWindows containsObject:candidate[@"bundleIdentifier"]];
+            NSString *suffix = hasWindows ? @"新建窗口" : @"打开窗口";
+            NSMenuItem *item = [self menuItem:[NSString stringWithFormat:@"%@ · %@", candidate[@"appName"], suffix]
+                                       action:@selector(openApplicationMenuItem:) profile:nil];
+            item.representedObject = @{@"applicationURL": candidate[@"appURL"], @"targetID": @(displayID)};
+            NSImage *icon = [candidate[@"appIcon"] copy];
+            if (icon) { icon.size = NSMakeSize(16, 16); item.image = icon; }
+            [menu addItem:item];
+        }
+    }
+
+    NSMutableArray<NSMenuItem *> *moveItems = [NSMutableArray array];
     for (NSNumber *source in sources) {
         YMManagedDisplay *profile = [self profileForDisplayID:source.unsignedIntValue];
         NSString *sourceName = profile ? [self titleForProfile:profile] : @"实体屏";
@@ -1462,12 +1813,20 @@ static os_log_t YMQuitLog(void) {
             NSMenuItem *item = [self menuItem:[NSString stringWithFormat:@"%@ · %@", row[@"appName"], sourceName]
                                       action:@selector(chooseApplicationMenuItem:) profile:nil];
             item.representedObject = @{@"payload":payload, @"targetID":@(displayID)};
-            NSImage *icon = [row[@"appIcon"] copy]; icon.size = NSMakeSize(16, 16); item.image = icon;
-            [menu addItem:item];
+            NSImage *icon = [row[@"appIcon"] copy];
+            if (icon) { icon.size = NSMakeSize(16, 16); item.image = icon; }
+            [moveItems addObject:item];
         }
     }
+    if (moveItems.count) {
+        if (displayID && menu.numberOfItems) {
+            [menu addItem:NSMenuItem.separatorItem];
+            [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"移入已有窗口"]];
+        }
+        for (NSMenuItem *item in moveItems) [menu addItem:item];
+    }
     if (!menu.numberOfItems)
-        [menu addItem:[[NSMenuItem alloc] initWithTitle:displayID ? @"请先打开一个有普通窗口的应用" : @"虚拟屏中没有可移回的应用" action:nil keyEquivalent:@""]];
+        [menu addItem:[[NSMenuItem alloc] initWithTitle:displayID ? @"请先选择要打开的应用" : @"虚拟屏中没有可移回的应用" action:nil keyEquivalent:@""]];
     NSView *anchor = self.workspaceViews[@(displayID)] ?: self.window.contentView;
     CGFloat bottom = [anchor isKindOfClass:YMAppWorkspaceView.class] ? anchor.bounds.size.width / ((YMAppWorkspaceView *)anchor).displayAspectRatio : 44;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(MAX(18, anchor.bounds.size.width - 54), bottom) inView:anchor];
@@ -1618,6 +1977,12 @@ static os_log_t YMQuitLog(void) {
             for (YMManagedDisplay *profile in [self activeProfiles]) [ids addObject:@(profile.display.displayID)];
             [self.appWorkspace refreshWithVirtualDisplayIDs:ids displaySnapshot:snapshot];
             [self updateWeChatControls];
+            if (self.inputLeases) {
+                self.inputLeases.pointerGuardEnabled = self.pointerGuardEnabled && !self.armed && !self.layoutChangedForTrial;
+                [self.inputLeases updatePointerGuardWithDisplaySnapshot:snapshot
+                                                 ownedVirtualDisplayIDs:ids
+                                                   accessibilityTrusted:self.appWorkspace.accessibilityTrusted];
+            }
         }
         [self updateApplicationCardsWithSnapshot:snapshot];
         NSUInteger physicalCount = 0, virtualCount = 0;
@@ -2610,12 +2975,12 @@ static int PreviewUI(NSString *path, NSString *state, BOOL dark) {
     return 0;
 }
 
-// MARK: - Display command line (`Yomado --display list|start|close`)
+// MARK: - Display command line (`Yomado --display list|start|open|close`)
 // Lets an agent prepare its own named work screen without driving the panel.
 // Off by default: enable with `defaults write dev.chekusu.yomado YMDisplayCommandsEnabled -bool true`.
 // Requests travel on the same local distributed-notification bus as --input and
-// reuse the panel's own create/start/close paths, including topology checks and
-// window recovery on close. Moving windows stays with the agent's own tools.
+// reuse the panel's own create/start/open/close paths, including topology checks
+// and window recovery on close.
 static NSString *const YMDisplayCommandRequestName = @"dev.chekusu.yomado.display.request";
 static NSString *const YMDisplayCommandResponseName = @"dev.chekusu.yomado.display.response";
 static NSString *const YMDisplayCommandObject = @"dev.chekusu.yomado";
@@ -2642,9 +3007,26 @@ static const NSTimeInterval YMDisplayCommandSeconds = 45;
     if (profile.startFailureText.length) info[@"failure"] = profile.startFailureText;
     if (profile.display.isCreated) {
         CGDirectDisplayID ident = profile.display.displayID;
-        CGRect bounds = CGDisplayBounds(ident);
         info[@"displayID"] = @(ident);
-        info[@"bounds"] = @{@"x":@(bounds.origin.x), @"y":@(bounds.origin.y), @"width":@(bounds.size.width), @"height":@(bounds.size.height)};
+        NSDictionary *overrideBounds = nil;
+        if (self.inventorySnapshotProvider) {
+            for (NSDictionary *item in self.inventorySnapshotProvider()) {
+                if ([item[@"displayID"] unsignedIntValue] == ident) {
+                    overrideBounds = YMWorkspaceGeometry(item[@"bounds"]) ?: YMWorkspaceGeometry(@{
+                        @"x": item[@"x"] ?: @0, @"y": item[@"y"] ?: @0,
+                        @"width": item[@"logicalWidth"] ?: @(profile.width),
+                        @"height": item[@"logicalHeight"] ?: @(profile.height)
+                    });
+                    break;
+                }
+            }
+        }
+        if (overrideBounds) {
+            info[@"bounds"] = overrideBounds;
+        } else {
+            CGRect bounds = CGDisplayBounds(ident);
+            info[@"bounds"] = @{@"x":@(bounds.origin.x), @"y":@(bounds.origin.y), @"width":@(bounds.size.width), @"height":@(bounds.size.height)};
+        }
     }
     return info;
 }
@@ -2657,7 +3039,10 @@ static const NSTimeInterval YMDisplayCommandSeconds = 45;
     NSDictionary *info = [note.userInfo isKindOfClass:NSDictionary.class] ? note.userInfo : @{};
     NSString *requestID = [info[@"requestID"] isKindOfClass:NSString.class] ? info[@"requestID"] : nil;
     if (requestID.length == 0 || requestID.length > 64) return;
-    if (![NSUserDefaults.standardUserDefaults boolForKey:YMDisplayCommandsEnabledKey]) {
+    BOOL enabled = self.displayProfilesPreferenceStore
+        ? [self.displayProfilesPreferenceStore[YMDisplayCommandsEnabledKey] boolValue]
+        : [NSUserDefaults.standardUserDefaults boolForKey:YMDisplayCommandsEnabledKey];
+    if (!enabled) {
         [self displayCommandRespond:requestID status:@"disabled"
             extra:@{@"message":@"Display commands are off. Enable with: defaults write dev.chekusu.yomado YMDisplayCommandsEnabled -bool true"}];
         return;
@@ -2717,7 +3102,65 @@ static const NSTimeInterval YMDisplayCommandSeconds = 45;
         [self displayCommandClose:profile requestID:requestID deadline:[NSDate dateWithTimeIntervalSinceNow:YMDisplayCommandSeconds - 5]];
         return;
     }
-    [self displayCommandRespond:requestID status:@"failed" extra:@{@"message":@"Unknown action. Use list, start or close."}];
+    if ([action isEqualToString:@"open"]) {
+        NSString *appSpec = [info[@"app"] isKindOfClass:NSString.class]
+            ? [info[@"app"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
+        if (appSpec.length == 0 || appSpec.length > 1024) {
+            [self displayCommandRespond:requestID status:@"failed"
+                extra:@{@"message":@"--app is required (bundle identifier, app name, or .app path)."}];
+            return;
+        }
+        if (!profile || !profile.display.isCreated) {
+            [self displayCommandRespond:requestID status:@"failed"
+                extra:@{@"message":@"Display is not running. Start it first with --display start."}];
+            return;
+        }
+        if (self.updateWorkspaceBusy || self.armed || self.preparing || self.restoring ||
+            self.displayOperationInProgress || self.appOperationInProgress) {
+            [self displayCommandRespond:requestID status:@"busy"
+                extra:@{@"message":@"Another display or window operation is in progress."}];
+            return;
+        }
+        if (![self canMoveIntoProfile:profile]) {
+            [self displayCommandRespond:requestID status:@"failed"
+                extra:@{@"message":@"Display topology is not verified; restore display layout first."}];
+            return;
+        }
+        NSURL *appURL = [self resolveApplicationURLForSpec:appSpec];
+        if (!appURL) {
+            [self displayCommandRespond:requestID status:@"failed"
+                extra:@{@"message":[NSString stringWithFormat:@"Application not found: %@", appSpec]}];
+            return;
+        }
+        __weak ADController *weakSelf = self;
+        [self openApplicationAtURL:appURL
+                   targetDisplayID:profile.display.displayID
+                          headless:YES
+                        completion:^(BOOL succeeded, YMWorkspaceOpenMode mode,
+                                     NSUInteger placedWindows, NSString *bundleID,
+                                     NSString *appName, NSError *error) {
+            ADController *controller = weakSelf;
+            if (!controller) return;
+            if (!succeeded) {
+                [controller displayCommandRespond:requestID status:@"failed"
+                    extra:@{@"message":error.localizedDescription ?: @"Could not open application on display."}];
+                return;
+            }
+            NSString *modeName = mode == YMWorkspaceOpenModeNewWindow ? @"new-window" : @"launched";
+            [controller displayCommandRespond:requestID status:@"ok"
+                extra:@{
+                    @"display": [controller displayCommandInfoForProfile:profile],
+                    @"app": @{
+                        @"bundleIdentifier": bundleID ?: @"",
+                        @"name": appName ?: @"",
+                        @"mode": modeName,
+                        @"placedWindows": @(placedWindows)
+                    }
+                }];
+        }];
+        return;
+    }
+    [self displayCommandRespond:requestID status:@"failed" extra:@{@"message":@"Unknown action. Use list, start, open or close."}];
 }
 // refreshInventory finishes asynchronously when the window set changed, so give
 // it a moment to publish before reporting; "ready" may still be false after that,
@@ -2790,6 +3233,7 @@ static const NSTimeInterval YMDisplayCommandSeconds = 45;
 static int YMDisplayCommandUsage(void) {
     fprintf(stderr, "Usage: Yomado --display list\n"
                     "       Yomado --display start --name <name> [--width 1920|2560] [--hidpi 1|0]\n"
+                    "       Yomado --display open --name <name> --app <bundle-id-or-app>\n"
                     "       Yomado --display close --name <name>\n");
     return 64;
 }
@@ -2798,18 +3242,20 @@ static int YMDisplayCommand(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 3) return YMDisplayCommandUsage();
         NSString *action = [NSString stringWithUTF8String:argv[2]];
-        if (![@[@"list", @"start", @"close"] containsObject:action]) return YMDisplayCommandUsage();
+        if (![@[@"list", @"start", @"open", @"close"] containsObject:action]) return YMDisplayCommandUsage();
         NSMutableDictionary *message = [@{@"action":action} mutableCopy];
         for (int index = 3; index < argc; index += 2) {
             if (index + 1 >= argc) return YMDisplayCommandUsage();
             NSString *key = [NSString stringWithUTF8String:argv[index]];
             NSString *value = [NSString stringWithUTF8String:argv[index + 1]];
             if ([key isEqualToString:@"--name"]) message[@"name"] = value;
+            else if ([key isEqualToString:@"--app"]) message[@"app"] = value;
             else if ([key isEqualToString:@"--width"]) message[@"width"] = @(value.integerValue);
             else if ([key isEqualToString:@"--hidpi"]) message[@"hiDPI"] = @(value.boolValue);
             else return YMDisplayCommandUsage();
         }
         if (![action isEqualToString:@"list"] && ![message[@"name"] length]) return YMDisplayCommandUsage();
+        if ([action isEqualToString:@"open"] && ![message[@"app"] length]) return YMDisplayCommandUsage();
         NSString *requestID = NSUUID.UUID.UUIDString.lowercaseString;
         message[@"requestID"] = requestID;
         __block NSDictionary *reply = nil;

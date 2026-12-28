@@ -69,4 +69,105 @@ static inline NSString *YMInputLeaseRemainingText(NSTimeInterval remaining) {
     return [NSString stringWithFormat:@"%ld:%02ld", (long)(seconds / 60), (long)(seconds % 60)];
 }
 
+// CoreGraphics display coordinates use half-open [origin, origin + size) bounds.
+static inline BOOL YMPointerRectValid(NSRect rect) {
+    return isfinite(rect.origin.x) && isfinite(rect.origin.y) &&
+        isfinite(rect.size.width) && isfinite(rect.size.height) &&
+        rect.size.width > 0 && rect.size.height > 0;
+}
+
+static inline BOOL YMPointerRectContainsPoint(NSRect rect, NSPoint point) {
+    if (!YMPointerRectValid(rect) || !isfinite(point.x) || !isfinite(point.y)) return NO;
+    return point.x >= rect.origin.x && point.x < rect.origin.x + rect.size.width &&
+        point.y >= rect.origin.y && point.y < rect.origin.y + rect.size.height;
+}
+
+static inline NSPoint YMPointerClampToRect(NSPoint point, NSRect rect) {
+    if (!YMPointerRectValid(rect)) return point;
+    double maxX = rect.origin.x + rect.size.width - 1.0;
+    double maxY = rect.origin.y + rect.size.height - 1.0;
+    if (maxX < rect.origin.x) maxX = rect.origin.x;
+    if (maxY < rect.origin.y) maxY = rect.origin.y;
+    double x = fmin(fmax(point.x, rect.origin.x), maxX);
+    double y = fmin(fmax(point.y, rect.origin.y), maxY);
+    return NSMakePoint(x, y);
+}
+
+static inline BOOL YMPointerPointInRects(NSPoint point, NSArray<NSValue *> *rects) {
+    if (![rects isKindOfClass:NSArray.class]) return NO;
+    for (NSValue *value in rects) {
+        if (![value isKindOfClass:NSValue.class]) continue;
+        if (YMPointerRectContainsPoint(value.rectValue, point)) return YES;
+    }
+    return NO;
+}
+
+static inline BOOL YMPointerNearestRectPoint(NSPoint point, NSArray<NSValue *> *rects,
+                                             NSPoint *outNearest, double *outDistance) {
+    if (![rects isKindOfClass:NSArray.class] || !isfinite(point.x) || !isfinite(point.y)) return NO;
+    BOOL found = NO;
+    NSPoint best = NSZeroPoint;
+    double bestDist = DBL_MAX;
+    for (NSValue *value in rects) {
+        if (![value isKindOfClass:NSValue.class]) continue;
+        NSRect rect = value.rectValue;
+        if (!YMPointerRectValid(rect)) continue;
+        NSPoint candidate = YMPointerClampToRect(point, rect);
+        double dist = hypot(point.x - candidate.x, point.y - candidate.y);
+        if (!found || dist < bestDist) {
+            found = YES;
+            best = candidate;
+            bestDist = dist;
+        }
+    }
+    if (found) {
+        if (outNearest) *outNearest = best;
+        if (outDistance) *outDistance = bestDist;
+    }
+    return found;
+}
+
+// Resolves where to put the cursor when it lands on an owned virtual display
+// without an active input lease. Physical edge crossings clamp smoothly along
+// the nearest physical border; deep synthetic warps return to lastPhysical.
+static inline BOOL YMPointerGuardResolveLocation(NSPoint location,
+                                                 BOOL hasLastPhysical,
+                                                 NSPoint lastPhysical,
+                                                 NSArray<NSValue *> *physicalRects,
+                                                 NSRect fallbackPhysicalRect,
+                                                 NSArray<NSValue *> *ownedVirtualRects,
+                                                 BOOL isHardwareInput,
+                                                 NSPoint *outDestination) {
+    if (!isfinite(location.x) || !isfinite(location.y) ||
+        ![physicalRects isKindOfClass:NSArray.class] || !physicalRects.count ||
+        ![ownedVirtualRects isKindOfClass:NSArray.class] || !ownedVirtualRects.count) return NO;
+    if (YMPointerPointInRects(location, physicalRects)) return NO;
+    if (!YMPointerPointInRects(location, ownedVirtualRects)) return NO;
+
+    NSPoint nearestEdge = NSZeroPoint;
+    double edgeDistance = DBL_MAX;
+    if (!YMPointerNearestRectPoint(location, physicalRects, &nearestEdge, &edgeDistance)) return NO;
+
+    if (isHardwareInput && edgeDistance <= 96.0) {
+        if (outDestination) *outDestination = nearestEdge;
+        return YES;
+    }
+
+    NSPoint saved = nearestEdge;
+    if (hasLastPhysical && isfinite(lastPhysical.x) && isfinite(lastPhysical.y)) {
+        if (YMPointerPointInRects(lastPhysical, physicalRects)) {
+            saved = lastPhysical;
+        } else {
+            YMPointerNearestRectPoint(lastPhysical, physicalRects, &saved, NULL);
+        }
+    } else if (YMPointerRectValid(fallbackPhysicalRect)) {
+        NSPoint center = NSMakePoint(fallbackPhysicalRect.origin.x + floor(fallbackPhysicalRect.size.width / 2.0),
+                                     fallbackPhysicalRect.origin.y + floor(fallbackPhysicalRect.size.height / 2.0));
+        if (YMPointerPointInRects(center, physicalRects)) saved = center;
+        else YMPointerNearestRectPoint(center, physicalRects, &saved, NULL);
+    }
+    if (outDestination) *outDestination = saved;
+    return YES;
+}
+
 #endif
