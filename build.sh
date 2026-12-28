@@ -43,6 +43,10 @@ if [ ! -s "$ym_icon" ]; then
   printf 'Missing required app icon: app/Resources/Yomado.icns\n' >&2
   exit 1
 fi
+if [ ! -s "$ym_root/skills/yomado/SKILL.md" ]; then
+  printf 'Missing required agent skill: skills/yomado/SKILL.md\n' >&2
+  exit 1
+fi
 
 if [ "${YOMADO_DEVELOPER_DIR:-}" != "" ]; then
   ym_clang="$(DEVELOPER_DIR="$YOMADO_DEVELOPER_DIR" /usr/bin/xcrun --sdk macosx --find clang)"
@@ -91,6 +95,7 @@ ym_flags=(
 /bin/cp -X "$ym_root/Info.plist" "$ym_bundle/Contents/Info.plist"
 /bin/cp -X "$ym_icon" "$ym_bundle/Contents/Resources/Yomado.icns"
 /bin/cp -X "$ym_root/ThirdPartyNotices/Sparkle-LICENSE.txt" "$ym_bundle/Contents/Resources/Sparkle-LICENSE.txt"
+/usr/bin/ditto --norsrc --noextattr "$ym_root/skills/yomado" "$ym_bundle/Contents/Resources/skills/yomado"
 /usr/bin/ditto --norsrc --noextattr "$ym_sparkle/Sparkle.framework" "$ym_bundle/Contents/Frameworks/Sparkle.framework"
 /usr/bin/xattr -cr "$ym_bundle"
 # Sparkle's nested code must use the same distribution identity as the host.

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #import "LayoutPolicy.h"
 #import "DiagnosticPrivacy.h"
+#import "AgentSkill.h"
 
 static NSUInteger failures = 0;
 static NSUInteger checks = 0;
@@ -108,10 +109,33 @@ static void PrivacyFixtures(void) {
           @"null and nil roots remain unchanged");
 }
 
+static void AgentSkillFixtures(void) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *resources = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSString *folder = [resources stringByAppendingPathComponent:@"skills/yomado"];
+    NSString *skill = [folder stringByAppendingPathComponent:@"SKILL.md"];
+    Check(YMAgentSkillFolder(nil) == nil, @"no resource path means no bundled skill");
+    Check([files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], @"skill fixture folder");
+    Check(YMAgentSkillFolder(resources) == nil, @"a folder without SKILL.md is not a bundled skill");
+    Check([files createDirectoryAtPath:skill withIntermediateDirectories:NO attributes:nil error:nil] &&
+          YMAgentSkillFolder(resources) == nil, @"a directory named SKILL.md is not a bundled skill");
+    Check([files removeItemAtPath:skill error:nil] &&
+          [@"skill" writeToFile:skill atomically:YES encoding:NSUTF8StringEncoding error:nil] &&
+          [YMAgentSkillFolder(resources) isEqual:folder], @"the bundled skill folder is found");
+    [files removeItemAtPath:resources error:nil];
+
+    NSString *command = @"/Applications/My Apps/Yomado.app/Contents/MacOS/Yomado";
+    NSString *text = YMAgentSkillSetupText(folder, command);
+    Check([text containsString:folder] && [text containsString:command], @"setup text names the skill folder and command");
+    Check(YMAgentSkillSetupText(nil, command) == nil && YMAgentSkillSetupText(folder, nil) == nil,
+          @"setup text is never produced with a missing path");
+}
+
 int main(void) {
     @autoreleasepool {
         LayoutFixtures();
         PrivacyFixtures();
+        AgentSkillFixtures();
         if (failures) {
             fprintf(stderr, "%lu of %lu policy checks failed.\n", (unsigned long)failures, (unsigned long)checks);
             return 1;
