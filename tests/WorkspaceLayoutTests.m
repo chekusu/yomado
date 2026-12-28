@@ -324,6 +324,29 @@ int main(void) {
         CheckLayout(@"resize narrow taller", board, tiles);
         [board setFrameSize:NSMakeSize(1080, 300)];
         CheckLayout(@"resize wide shorter", board, tiles);
+
+        // When Accessibility is untrusted, a virtual-screen app icon must offer
+        // a direct permission-grant menu action instead of leaving the user stuck.
+        YMAppWorkspaceView *virtualTile = tiles[2];
+        __block NSUInteger permissionRequests = 0;
+        virtualTile.onRequestAccessibilityPermission = ^{ permissionRequests++; };
+        [virtualTile updateRows:FixtureRows(1) virtualDisplayAvailable:YES accessibilityTrusted:NO];
+        YMWorkspaceApplicationIcon *untrustedIcon = virtualTile.grid.icons.firstObject;
+        NSMenu *untrustedMenu = [untrustedIcon restoreMenu];
+        if (!untrustedIcon || untrustedMenu.numberOfItems != 2 ||
+            untrustedMenu.itemArray[0].enabled || !untrustedMenu.itemArray[1].enabled) {
+            fprintf(stderr, "FAIL untrusted virtual app icon restore menu must offer permission item\n");
+            return 1;
+        }
+        NSMenuItem *grantItem = untrustedMenu.itemArray[1];
+        [NSApp sendAction:grantItem.action to:grantItem.target from:grantItem];
+        if (permissionRequests != 1) {
+            fprintf(stderr, "FAIL untrusted permission menu item did not invoke permission handler\n");
+            return 1;
+        }
+        scenarios++;
+        printf("PASS untrusted virtual app icon offers direct permission recovery\n");
+
         printf("Passed %lu AppKit layout scenarios using a hidden fixture; no real application windows were read or moved.\n",
                (unsigned long)scenarios);
         return 0;

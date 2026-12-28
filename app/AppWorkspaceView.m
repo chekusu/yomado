@@ -117,6 +117,8 @@ static void YMWorkspaceScreenPalette(BOOL dark, BOOL physical, BOOL highlighted,
 @property(nonatomic,strong) NSDictionary *row;
 @property(nonatomic) uint32_t sourceDisplayID;
 @property(nonatomic) BOOL movable;
+@property(nonatomic) BOOL available;
+@property(nonatomic) BOOL trusted;
 @property(nonatomic) BOOL physical;
 @property(nonatomic) BOOL beganDragging;
 @property(nonatomic) BOOL sourceDragActive;
@@ -126,6 +128,7 @@ static void YMWorkspaceScreenPalette(BOOL dark, BOOL physical, BOOL highlighted,
 @property(nonatomic) CGFloat iconSize;
 @property(nonatomic,strong) NSTextField *nameLabel;
 @property(nonatomic,copy) void (^restoreApplication)(NSString *);
+@property(nonatomic,copy) void (^requestPermission)(void);
 @end
 @implementation YMWorkspaceApplicationIcon
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -143,7 +146,7 @@ static void YMWorkspaceScreenPalette(BOOL dark, BOOL physical, BOOL highlighted,
 - (void)setIconSize:(CGFloat)value { _iconSize=value; self.needsDisplay=YES; }
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
-- (BOOL)acceptsFirstResponder { return !self.physical && self.movable; }
+- (BOOL)acceptsFirstResponder { return !self.physical && (self.movable || (!self.trusted && self.requestPermission != nil)); }
 - (BOOL)becomeFirstResponder { self.needsDisplay=YES; return YES; }
 - (BOOL)resignFirstResponder { self.needsDisplay=YES; return YES; }
 - (NSView *)hitTest:(NSPoint)point { return [super hitTest:point] ? self : nil; }
@@ -170,9 +173,16 @@ static void YMWorkspaceScreenPalette(BOOL dark, BOOL physical, BOOL highlighted,
     if (self.acceptsFirstResponder) [self.window makeFirstResponder:self];
 }
 - (void)mouseDragged:(NSEvent *)event {
-    if (!self.movable || self.beganDragging) return;
+    if (self.beganDragging) return;
     NSPoint location=event.locationInWindow;
     if (hypot(location.x-self.mouseDownPoint.x,location.y-self.mouseDownPoint.y)<4) return;
+    if (!self.movable) {
+        if (!self.trusted && self.available && self.requestPermission) {
+            self.beganDragging=YES;
+            self.requestPermission();
+        }
+        return;
+    }
     NSString *identifier=self.row[@"bundleIdentifier"]; if (!identifier.length) return;
     NSMutableDictionary *payload=[@{@"bundleIdentifier":identifier,@"sourceDisplayID":@(self.sourceDisplayID)} mutableCopy];
     NSURL *URL=self.row[@"appURL"];
@@ -203,14 +213,20 @@ static void YMWorkspaceScreenPalette(BOOL dark, BOOL physical, BOOL highlighted,
     NSMenu *menu=[[NSMenu alloc] initWithTitle:self.nameLabel.stringValue]; menu.autoenablesItems=NO; menu.delegate=self;
     NSString *title=[self.row[@"managedWindowCount"] unsignedIntegerValue] ? @"返回原显示器" : @"移回实体屏";
     NSMenuItem *item=[[NSMenuItem alloc] initWithTitle:title action:@selector(restore:) keyEquivalent:@""];
-    item.target=self; item.enabled=self.movable && self.restoreApplication!=nil; [menu addItem:item]; return menu;
+    item.target=self; item.enabled=self.movable && self.restoreApplication!=nil; [menu addItem:item];
+    if (!self.trusted && self.requestPermission) {
+        NSMenuItem *grant=[[NSMenuItem alloc] initWithTitle:@"开启窗口控制权限以移回…" action:@selector(requestAccessibilityPermission:) keyEquivalent:@""];
+        grant.target=self; grant.enabled=YES; [menu addItem:grant];
+    }
+    return menu;
 }
+- (void)requestAccessibilityPermission:(id)sender { (void)sender; if (self.requestPermission) self.requestPermission(); }
 - (void)menuWillOpen:(NSMenu *)menu { (void)menu; if (!self.menuTracking) { self.menuTracking=YES; YMWorkspaceBeginInteraction(); } }
 - (void)menuDidClose:(NSMenu *)menu { (void)menu; if (self.menuTracking) { self.menuTracking=NO; YMWorkspaceEndInteraction(); } }
 - (void)dealloc { if (_sourceDragActive) YMWorkspaceEndInteraction(); if (_menuTracking) YMWorkspaceEndInteraction(); }
 - (void)restore:(id)sender { (void)sender; if (self.movable && self.restoreApplication) self.restoreApplication(self.row[@"bundleIdentifier"]); }
 - (BOOL)accessibilityPerformPress {
-    NSMenu *menu=[self restoreMenu]; if (!menu || !self.movable) return NO;
+    NSMenu *menu=[self restoreMenu]; if (!menu || (!self.movable && (self.trusted || !self.requestPermission))) return NO;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,43) inView:self]; return YES;
 }
 - (BOOL)accessibilityPerformShowMenu { return [self accessibilityPerformPress]; }
@@ -359,6 +375,13 @@ static void YMWorkspaceScreenPalette(BOOL dark, BOOL physical, BOOL highlighted,
 - (void)setStatusText:(NSString *)value { _statusText=[value copy] ?: @""; [self updatePresentation]; }
 - (void)setContextNote:(NSString *)value { _contextNote=[value copy] ?: @""; [self updatePresentation]; }
 - (void)setOnManageDisplay:(void (^)(void))value { _onManageDisplay=[value copy]; [self updatePresentation]; }
+- (void)setOnRequestAccessibilityPermission:(void (^)(void))value {
+    _onRequestAccessibilityPermission=[value copy];
+    for (YMWorkspaceApplicationIcon *icon in self.grid.icons) {
+        __weak typeof(self) weakSelf=self;
+        icon.requestPermission=value ? ^{ if (weakSelf.onRequestAccessibilityPermission) weakSelf.onRequestAccessibilityPermission(); } : nil;
+    }
+}
 - (void)setHighlighted:(BOOL)value {
     BOOL changed=_highlighted!=value; _highlighted=value; self.screenView.highlighted=value;
     if (changed) [self updateDragFeedback]; self.needsDisplay=YES;
@@ -427,7 +450,9 @@ static void YMWorkspaceScreenPalette(BOOL dark, BOOL physical, BOOL highlighted,
         // Revocation takes effect immediately, but keep the dragged view alive.
         if (!available || !trusted) {
             self.available=available; self.trusted=trusted; self.highlighted=NO;
-            for (YMWorkspaceApplicationIcon *icon in self.grid.icons) icon.movable=NO;
+            for (YMWorkspaceApplicationIcon *icon in self.grid.icons) {
+                icon.available=available; icon.trusted=trusted; icon.movable=NO;
+            }
             [self updatePresentation];
         }
         return;
@@ -465,15 +490,19 @@ static void YMWorkspaceScreenPalette(BOOL dark, BOOL physical, BOOL highlighted,
     }
     for (NSDictionary *row in self.rows) {
         YMWorkspaceApplicationIcon *icon=existing[row[@"bundleIdentifier"]] ?: [[YMWorkspaceApplicationIcon alloc] initWithFrame:NSZeroRect];
-        icon.row=row; icon.sourceDisplayID=self.displayID; icon.physical=self.isPhysicalWorkspace; icon.movable=self.available && self.trusted;
+        icon.row=row; icon.sourceDisplayID=self.displayID; icon.physical=self.isPhysicalWorkspace;
+        icon.available=self.available; icon.trusted=self.trusted; icon.movable=self.available && self.trusted;
         icon.appIcon=[row[@"appIcon"] isKindOfClass:NSImage.class] ? row[@"appIcon"] : [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
         icon.nameLabel.stringValue=[row[@"appName"] isKindOfClass:NSString.class] ? row[@"appName"] : row[@"bundleIdentifier"];
-        icon.toolTip=[NSString stringWithFormat:@"%@ · %@ 个窗口\n拖到其他屏幕%@",icon.nameLabel.stringValue,row[@"windowCount"],icon.physical ? @"" : @"；右键可返回实体屏"];
+        icon.toolTip=self.trusted
+            ? [NSString stringWithFormat:@"%@ · %@ 个窗口\n拖到其他屏幕%@",icon.nameLabel.stringValue,row[@"windowCount"],icon.physical ? @"" : @"；右键可返回实体屏"]
+            : [NSString stringWithFormat:@"%@ · %@ 个窗口\n开启窗口控制权限后可拖回实体屏（当前可直接将鼠标移入虚拟屏手动拖回）",icon.nameLabel.stringValue,row[@"windowCount"]];
         [icon setAccessibilityRole:icon.physical ? NSAccessibilityImageRole : NSAccessibilityButtonRole];
         [icon setAccessibilityLabel:[NSString stringWithFormat:@"%@，%@ 个窗口",icon.nameLabel.stringValue,row[@"windowCount"]]];
         [icon setAccessibilityHelp:icon.physical ? @"拖到虚拟屏，或使用目标屏幕的添加应用按钮。" : @"拖到其他屏幕，或按空格打开返回菜单。"];
         __weak typeof(self) weakSelf=self;
         icon.restoreApplication=^(NSString *identifier) { if (weakSelf.onRestoreBundleIdentifier) weakSelf.onRestoreBundleIdentifier(identifier); };
+        icon.requestPermission=self.onRequestAccessibilityPermission ? ^{ if (weakSelf.onRequestAccessibilityPermission) weakSelf.onRequestAccessibilityPermission(); } : nil;
         icon.needsDisplay=YES;
         [icons addObject:icon];
     }

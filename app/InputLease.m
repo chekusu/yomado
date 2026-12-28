@@ -544,7 +544,11 @@ static CGEventRef YMPointerGuardTapCallback(CGEventTapProxy proxy, CGEventType t
     self.mainPhysicalRect = mainRect;
     self.ownedVirtualRects = ownedVirtual;
 
-    BOOL active = self.started && self.pointerGuardEnabled && physical.count > 0 && ownedVirtual.count > 0;
+    // Never fence the user's physical pointer away from virtual displays when
+    // yomado lacks Accessibility permission to return windows on their behalf;
+    // manual mouse dragging is otherwise the user's only recovery path.
+    BOOL active = self.started && self.pointerGuardEnabled && accessibilityTrusted &&
+        physical.count > 0 && ownedVirtual.count > 0;
     if (!active) {
         [self teardownPointerGuardMonitors];
         return;

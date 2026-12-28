@@ -2571,15 +2571,20 @@ int main(void) {
             [controller togglePointerGuard:nil];
             Expect(controller.pointerGuardEnabled, "second togglePointerGuard re-enables pointer guard");
 
-            YMInputLeaseCenter *unstartedLeases = [[YMInputLeaseCenter alloc] init];
-            Expect(unstartedLeases.pointerGuardEnabled, "lease center defaults pointerGuardEnabled to YES");
-            [unstartedLeases updatePointerGuardWithDisplaySnapshot:@[
+            YMInputLeaseCenter *startedLeases = [[YMInputLeaseCenter alloc] init];
+            Expect(startedLeases.pointerGuardEnabled, "lease center defaults pointerGuardEnabled to YES");
+            [startedLeases start];
+            [startedLeases updatePointerGuardWithDisplaySnapshot:@[
                 @{@"displayID": @1, @"x": @0, @"y": @0, @"logicalWidth": @2048, @"logicalHeight": @1152,
                   @"isMain": @YES, @"isVirtual": @NO, @"isActive": @YES, @"isOnline": @YES},
                 @{@"displayID": @8, @"x": @2048, @"y": @0, @"logicalWidth": @1920, @"logicalHeight": @1080,
                   @"isMain": @NO, @"isVirtual": @YES, @"isActive": @YES, @"isOnline": @YES}
             ] ownedVirtualDisplayIDs:@[@8] accessibilityTrusted:NO];
-            Expect(NSApp == nil, "one-click agent skill prompt and unstarted pointer guard stay headless");
+            Expect([startedLeases valueForKey:@"pointerGuardTimer"] == nil &&
+                   [startedLeases valueForKey:@"globalPointerMonitor"] == nil,
+                   "untrusted accessibility never fences the user's mouse away from virtual displays");
+            [startedLeases stop];
+            Expect(NSApp == nil, "one-click agent skill prompt and untrusted pointer guard stay headless");
         }
 
         Expect(NSApp == nil,"all controller tests leave NSApplication uninitialized");

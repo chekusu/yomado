@@ -24,6 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) void (^onChooseApplication)(void);
 @property(nonatomic, copy, nullable) void (^onManageDisplay)(void);
 @property(nonatomic, copy, nullable) void (^onRestoreBundleIdentifier)(NSString *bundleIdentifier);
+@property(nonatomic, copy, nullable) void (^onRequestAccessibilityPermission)(void);
 
 // Rows: appName, bundleIdentifier, pid, windowCount, managedWindowCount, appURL (NSURL),
 // and optional appIcon (NSImage). The counts describe detected visible windows, not GPU activity.

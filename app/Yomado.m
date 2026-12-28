@@ -156,6 +156,7 @@ static NSString *JSONText(id object) { return JSONTextWithIdentifiers(object, NO
 @property NSTextField *inventoryLabel;
 @property NSTextField *detailLabel;
 @property YMStatusPill *statusPill;
+@property NSTextField *pointerGuardHintLabel;
 @property NSTextField *wechatStatusLabel;
 @property NSTextField *wechatPermissionGuide;
 @property(copy) NSString *wechatPermissionMessage;
@@ -1391,13 +1392,13 @@ static NSString *const YMPointerGuardDisabledKey = @"YMPointerGuardDisabled";
     [board setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
                                     forOrientation:NSLayoutConstraintOrientationVertical];
 
-    NSTextField *inputHint = [NSTextField labelWithString:@"鼠标默认留在实体屏；可在菜单栏切换「把鼠标留在实体屏」。"];
-    inputHint.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
-    inputHint.textColor = NSColor.secondaryLabelColor;
-    inputHint.lineBreakMode = NSLineBreakByTruncatingTail;
-    [inputHint setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-                                        forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [stack addArrangedSubview:inputHint]; YMFillWidth(inputHint, stack);
+    self.pointerGuardHintLabel = [NSTextField labelWithString:@"鼠标默认留在实体屏；可在菜单栏切换「把鼠标留在实体屏」。"];
+    self.pointerGuardHintLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+    self.pointerGuardHintLabel.textColor = NSColor.secondaryLabelColor;
+    self.pointerGuardHintLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.pointerGuardHintLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                                        forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [stack addArrangedSubview:self.pointerGuardHintLabel]; YMFillWidth(self.pointerGuardHintLabel, stack);
 
     self.savedProfilesView = [[YMSavedDisplayProfilesView alloc] initWithFrame:NSZeroRect];
     __weak ADController *weakSelf = self;
@@ -1873,6 +1874,7 @@ static NSString *const YMPointerGuardDisabledKey = @"YMPointerGuardDisabled";
             view.onRestoreBundleIdentifier = ^(NSString *identifier) {
                 [weakSelf dropApplication:@{@"bundleIdentifier":identifier, @"sourceDisplayID":@(displayID)} targetDisplayID:0];
             };
+            view.onRequestAccessibilityPermission = ^{ [weakSelf wechatPermission:nil]; };
             [self.applicationCards addArrangedSubview:view];
             CGFloat fraction = [item[@"logicalWidth"] doubleValue] / MAX(1, logicalWidth);
             NSLayoutConstraint *fillWidth = [view.widthAnchor constraintEqualToAnchor:self.applicationCards.widthAnchor multiplier:fraction constant:-14.0 * (CGFloat)(displays.count - 1) * fraction];
@@ -1982,6 +1984,15 @@ static NSString *const YMPointerGuardDisabledKey = @"YMPointerGuardDisabled";
                 [self.inputLeases updatePointerGuardWithDisplaySnapshot:snapshot
                                                  ownedVirtualDisplayIDs:ids
                                                    accessibilityTrusted:self.appWorkspace.accessibilityTrusted];
+            }
+            if (self.pointerGuardHintLabel) {
+                if (!self.appWorkspace.accessibilityTrusted) {
+                    self.pointerGuardHintLabel.stringValue = @"未开启辅助功能时不会拦截鼠标，可直接将鼠标移入虚拟屏拖回窗口。";
+                } else if (self.pointerGuardEnabled) {
+                    self.pointerGuardHintLabel.stringValue = @"鼠标默认留在实体屏；可在菜单栏切换「把鼠标留在实体屏」。";
+                } else {
+                    self.pointerGuardHintLabel.stringValue = @"「把鼠标留在实体屏」已关闭；鼠标可自由移入虚拟屏。";
+                }
             }
         }
         [self updateApplicationCardsWithSnapshot:snapshot];
