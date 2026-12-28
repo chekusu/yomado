@@ -175,8 +175,8 @@ static NSString *JSONText(id object) { return JSONTextWithIdentifiers(object, NO
 @property NSMutableArray<YMManagedDisplay *> *displayProfiles;
 @property YMManagedDisplay *selectedProfile;
 @property NSButton *addDisplayButton;
-@property NSButton *copySkillButton;
-@property NSUInteger copySkillFeedback; // newest copy; only its timer resets the button
+@property NSButton *skillCopyButton;
+@property NSUInteger skillCopyFeedback; // newest copy; only its timer resets the button
 @property YMAppWorkspace *appWorkspace;
 @property YMInputLeaseCenter *inputLeases;
 @property NSStackView *applicationCards;
@@ -676,12 +676,12 @@ static os_log_t YMQuitLog(void) {
         [NSPasteboard.generalPasteboard clearContents];
         copied = [NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString];
     }
-    self.copySkillButton.title = copied ? @"已复制" : @"复制失败";
-    NSUInteger feedback = ++self.copySkillFeedback;
+    self.skillCopyButton.title = copied ? @"已复制" : @"复制失败";
+    NSUInteger feedback = ++self.skillCopyFeedback;
     __weak ADController *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         ADController *controller = weakSelf;
-        if (controller.copySkillFeedback == feedback) controller.copySkillButton.title = @"复制 Agent Skill";
+        if (controller.skillCopyFeedback == feedback) controller.skillCopyButton.title = @"复制 Agent Skill";
     });
     if (copied || self.window.attachedSheet) return;
     NSAlert *alert = [NSAlert new];
@@ -1232,11 +1232,11 @@ static os_log_t YMQuitLog(void) {
     self.wechatRestoreButton.toolTip = @"微信返回原显示器";
     self.wechatRestoreButton.hidden = YES;
     [header addArrangedSubview:self.wechatRestoreButton];
-    self.copySkillButton = [NSButton buttonWithTitle:@"复制 Agent Skill" target:self action:@selector(copyAgentSkill:)];
-    self.copySkillButton.bezelStyle = NSBezelStyleAccessoryBarAction;
-    self.copySkillButton.toolTip = @"复制安装说明，粘贴给你的 Agent";
-    [self.copySkillButton setAccessibilityLabel:@"复制 Agent Skill"];
-    [header addArrangedSubview:self.copySkillButton];
+    self.skillCopyButton = [NSButton buttonWithTitle:@"复制 Agent Skill" target:self action:@selector(copyAgentSkill:)];
+    self.skillCopyButton.bezelStyle = NSBezelStyleAccessoryBarAction;
+    self.skillCopyButton.toolTip = @"复制安装说明，粘贴给你的 Agent";
+    [self.skillCopyButton setAccessibilityLabel:@"复制 Agent Skill"];
+    [header addArrangedSubview:self.skillCopyButton];
     self.addDisplayButton = [NSButton buttonWithTitle:@"＋ 新建屏幕" target:self action:@selector(addDisplay:)];
     self.addDisplayButton.bezelStyle = NSBezelStyleAccessoryBarAction;
     self.addDisplayButton.toolTip = @"新建虚拟屏";
