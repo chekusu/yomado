@@ -5,7 +5,7 @@ description: "Prepare and manage yomado virtual work screens on macOS using exis
 
 # yomado
 
-Let the agent prepare its own work screen; the user does not need to create it manually. Operate the installed yomado app through the agent's existing computer-use tools. This skill supplies the workflow, not a separate screenshot/input tool or management API.
+Let the agent prepare its own work screen; the user does not need to create it manually. Operate the installed yomado app through the agent's existing computer-use tools. This skill supplies the workflow, not a separate screenshot/input tool. Some versions also offer display commands; see **Current command-line boundary**.
 
 ## Before changing anything
 
@@ -94,4 +94,18 @@ The user may be working on the physical screens while the agent works on the vir
 
 ## Current command-line boundary
 
-The public v0.3.3 app has `--diagnose` for local capability/display diagnostics. Versions that include the input lease also accept `--input request|status|release` as described above. There is no public create/move/restore CLI or management RPC; do not invent or probe such commands, including `--help` (unknown arguments open the normal app UI). Do not add `--include-device-identifiers` to shared diagnostics. `--preview-ui` renders sample data, while `--self-test` and `--watchdog-test` are developer tests that can change displays; none is a normal work-screen setup command.
+The executable is `Yomado.app/Contents/MacOS/Yomado`. All versions covered here have `--diagnose` for local capability/display diagnostics. Newer versions also accept `--input request|status|release` (described above) and these display commands:
+
+```sh
+Yomado --display list
+Yomado --display start --name "Codex · Blender" [--width 1920|2560] [--hidpi 1|0]
+Yomado --display close --name "Codex · Blender"
+```
+
+- Before running them, confirm this copy has them. A Yomado.app that contains `Contents/Resources/skills/yomado` does; the v0.3.7 release and earlier do not, and there an unknown argument opens the normal app UI. Use the panel steps above instead.
+- They are off by default and reply `disabled` until the user turns them on. Do not change that setting yourself; ask the user, or use the panel.
+- Each prints one JSON line. Exit 0 means `ok`, `running` or `closed`; 2 is a refusal or failure; 3 means yomado is not running.
+- `start` starts the screen with that exact name, or creates it, and returns its display ID and bounds. It can therefore reuse someone else's screen: run `list` first and use a task-owned name.
+- Before `close`, poll `list` until `inventory.ready` is true. If windows cannot be returned, `close` keeps the screen and replies `failed` with the reason; report it. The same rules as **Return windows and finish** apply.
+
+There is no command to move or restore windows, and no management RPC. Do not invent or probe other commands, including `--help`. Do not add `--include-device-identifiers` to shared diagnostics. `--preview-ui` renders sample data, while `--self-test` and `--watchdog-test` are developer tests that can change displays; none is a normal work-screen setup command.

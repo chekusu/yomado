@@ -148,6 +148,8 @@ static void AssertBasics(ADController *controller, NSUInteger savedCount) {
     Check(controller.addDisplayButton != nil, "new display entry is present");
     Check(controller.addDisplayButton.action == @selector(addDisplay:), "new button opens editor action");
     Check([controller.addDisplayButton.title containsString:@"新建屏幕"], "new button uses create label");
+    Check(controller.skillCopyButton.action == @selector(copyAgentSkill:) &&
+          [controller.skillCopyButton.title isEqualToString:@"复制 Agent Skill"], "agent skill copy button exists");
     Check(NSEqualSizes(controller.window.contentMinSize, NSMakeSize(760, 520)), "minimum content size");
     Check(controller.savedProfilesView != nil, "saved profiles section exists");
     Check(controller.savedProfilesView.hidden == (savedCount == 0), "saved section empty behavior");

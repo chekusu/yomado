@@ -21,6 +21,7 @@
 #import "DisplayProfileEditor.h"
 #import "SavedDisplayProfilesView.h"
 #import "InputLease.h"
+#import "AgentSkill.h"
 
 static NSString *YMAppVersion(void) {
     return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"—";
@@ -174,6 +175,8 @@ static NSString *JSONText(id object) { return JSONTextWithIdentifiers(object, NO
 @property NSMutableArray<YMManagedDisplay *> *displayProfiles;
 @property YMManagedDisplay *selectedProfile;
 @property NSButton *addDisplayButton;
+@property NSButton *skillCopyButton;
+@property NSUInteger skillCopyFeedback; // newest copy; only its timer resets the button
 @property YMAppWorkspace *appWorkspace;
 @property YMInputLeaseCenter *inputLeases;
 @property NSStackView *applicationCards;
@@ -610,6 +613,7 @@ static os_log_t YMQuitLog(void) {
     }
     if (!active.count) [menu addItem:[[NSMenuItem alloc] initWithTitle:@"尚无运行中的虚拟屏" action:nil keyEquivalent:@""]];
     [menu addItem:[self menuItem:@"添加或启动虚拟屏…" action:@selector(showWindow:) profile:nil]];
+    [menu addItem:[self menuItem:@"复制 Agent Skill" action:@selector(copyAgentSkill:) profile:nil]];
     if (self.windowRecovery.needsRestoreBeforeRemovingVirtualDisplay)
         [menu addItem:[self menuItem:@"微信返回原显示器" action:@selector(wechatRestore:) profile:nil]];
     if (self.topologyRecoverySnapshot)
@@ -661,6 +665,31 @@ static os_log_t YMQuitLog(void) {
         [NSPasteboard.generalPasteboard clearContents];
         [NSPasteboard.generalPasteboard setString:address forType:NSPasteboardTypeString];
     }];
+}
+// Copies setup text only; installing the skill stays with the person's agent.
+- (void)copyAgentSkill:(id)sender {
+    (void)sender;
+    if (self.previewMode) return;
+    NSString *text = YMAgentSkillSetupText(YMAgentSkillFolder(NSBundle.mainBundle.resourcePath), NSBundle.mainBundle.executablePath);
+    BOOL copied = NO;
+    if (text) {
+        [NSPasteboard.generalPasteboard clearContents];
+        copied = [NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString];
+    }
+    self.skillCopyButton.title = copied ? @"已复制" : @"复制失败";
+    NSUInteger feedback = ++self.skillCopyFeedback;
+    __weak ADController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ADController *controller = weakSelf;
+        if (controller.skillCopyFeedback == feedback) controller.skillCopyButton.title = @"复制 Agent Skill";
+    });
+    if (copied || self.window.attachedSheet) return;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"未能复制 Agent Skill";
+    alert.informativeText = text ? @"无法写入剪贴板，请重试。" : @"这个版本的 yomado 不包含 skill，请重新安装，或从 GitHub 获取。";
+    [alert addButtonWithTitle:@"好"];
+    [self showWindow:nil];
+    [alert beginSheetModalForWindow:self.window completionHandler:nil];
 }
 - (void)openWebsite:(id)sender { (void)sender; [self openProductURL:@"https://yomado.app/"]; }
 - (void)openSource:(id)sender { (void)sender; [self openProductURL:@"https://github.com/chekusu/yomado"]; }
@@ -1203,6 +1232,11 @@ static os_log_t YMQuitLog(void) {
     self.wechatRestoreButton.toolTip = @"微信返回原显示器";
     self.wechatRestoreButton.hidden = YES;
     [header addArrangedSubview:self.wechatRestoreButton];
+    self.skillCopyButton = [NSButton buttonWithTitle:@"复制 Agent Skill" target:self action:@selector(copyAgentSkill:)];
+    self.skillCopyButton.bezelStyle = NSBezelStyleAccessoryBarAction;
+    self.skillCopyButton.toolTip = @"复制安装说明，粘贴给你的 Agent";
+    [self.skillCopyButton setAccessibilityLabel:@"复制 Agent Skill"];
+    [header addArrangedSubview:self.skillCopyButton];
     self.addDisplayButton = [NSButton buttonWithTitle:@"＋ 新建屏幕" target:self action:@selector(addDisplay:)];
     self.addDisplayButton.bezelStyle = NSBezelStyleAccessoryBarAction;
     self.addDisplayButton.toolTip = @"新建虚拟屏";
